@@ -1,11 +1,23 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { ResidentView, Snapshot } from '../sim/snapshot.ts';
 import { Act, FP, GRID } from '../sim/types.ts';
 import { MAX_POP } from '../sim/world.ts';
 import { cellX, cellZ, fpToWorld, mmToY } from './terrain.ts';
 
 // 每一家的衣服顏色（同一間房子同色，遠看就分得出是一家人）
-const SHIRTS = ['#a6493a', '#3f6a8f', '#c29a3b', '#5d7d4a', '#7a4f7f', '#b06a3a', '#4f7c7a', '#8a3f55', '#6b6f3a', '#3f4f7f'];
+// [舊代碼備查 2026-12-01] 第 6-3 段起衣服顏色依時代換一組（ERA_CLOTHES），這組改當農耕時代的配色。
+// const SHIRTS = ['#a6493a', '#3f6a8f', '#c29a3b', '#5d7d4a', '#7a4f7f', '#b06a3a', '#4f7c7a', '#8a3f55', '#6b6f3a', '#3f4f7f'];
+// 時代服裝（第 6-3 段）：每個時代一組上衣色（同一家人仍同色）、一個褲子色，以及大人戴的帽子。
+// 帽子種類：0 沒有、1 斗笠、2 鴨舌帽、3 工程帽、4 太空頭盔。[時代][0 = 務農、1 = 在工作場所上班]
+const ERA_CLOTHES: { shirts: string[]; pants: string; hat: [number, number]; cap: string }[] = [
+  { shirts: ['#7a5a3a', '#8a6a45', '#6b4f33', '#9a7a50', '#5e4a36', '#84603c'], pants: '#4a3a2a', hat: [0, 0], cap: '#000' },             // 石器：獸皮與麻布
+  { shirts: ['#a6493a', '#3f6a8f', '#c29a3b', '#5d7d4a', '#7a4f7f', '#b06a3a', '#4f7c7a', '#8a3f55', '#6b6f3a', '#3f4f7f'], pants: '#4a3f33', hat: [1, 0], cap: '#000' }, // 農耕：染布，下田戴斗笠
+  { shirts: ['#4a4f5a', '#6b5a48', '#5a3f3a', '#3f4a3f', '#7a6a55', '#2f3a4f'], pants: '#2e2a28', hat: [2, 2], cap: '#4a4238' },            // 工業：深色羊毛，人人戴鴨舌帽
+  { shirts: ['#d94f3a', '#3f7fd9', '#f0c040', '#4fae6a', '#e0e0e0', '#9a5fd0', '#ff8a3a'], pants: '#2f3f6a', hat: [2, 3], cap: '#c0392b' }, // 現代：鮮豔上衣、牛仔褲；工程師戴工程帽
+  { shirts: ['#e8ecf0', '#c8d0da', '#4fb8c8', '#dfe6ee', '#8fa8c0'], pants: '#cfd6de', hat: [2, 4], cap: '#3f7fd9' },                        // 太空：白與銀；科學家戴頭盔
+];
+const HAT_COLORS = ['#000', '#c8a85a', '', '#f2c230', '#bfe6ff']; // 鴨舌帽的顏色依時代（ERA_CLOTHES.cap）
 const SKINS = ['#e8c09a', '#d6a57c', '#c18a62', '#f0cfae'];
 
 // Figure：一個居民的「骨架」。只有空的節點（Object3D），不含模型；
@@ -21,6 +33,8 @@ class Figure {
   torsoA = new THREE.Object3D(); skullA = new THREE.Object3D(); hairA = new THREE.Object3D();
   armLA = new THREE.Object3D(); armRA = new THREE.Object3D(); legLA = new THREE.Object3D(); legRA = new THREE.Object3D();
   sack = new THREE.Object3D();
+  hatA = new THREE.Object3D();   // 帽子錨點（第 6-3 段），掛在頭上
+  hat = -1; look = '';          // 目前戴哪種帽子、目前衣服配色的鍵（變了才重設顏色）
   bubble: THREE.Sprite;
   phase = Math.random() * 6;
   yaw = 0;
@@ -32,7 +46,8 @@ class Figure {
     this.torsoA.position.y = 0.1;
     this.body.position.y = 0.2; this.body.add(this.torsoA);
     this.hairA.rotation.x = -0.25;
-    this.head.position.y = 0.27; this.head.add(this.skullA, this.hairA);
+    this.hatA.position.y = 0.04;
+    this.head.position.y = 0.27; this.head.add(this.skullA, this.hairA, this.hatA);
     this.body.add(this.head);
     // 手腳的模型中心在關節下方半根的位置
     this.armLA.position.y = -0.05 - 0.024; this.armRA.position.y = -0.05 - 0.024;
@@ -54,8 +69,15 @@ class Figure {
   }
 }
 
+// brimmed：帽頂（半球）加帽緣合成一個幾何體；z 是帽緣往前伸的距離（鴨舌帽的帽舌）。
+// mergeGeometries 要求每個幾何體有同樣的屬性，球與方塊、圓柱都有 position、normal、uv 與索引，可以直接合。
+function brimmed(top: THREE.BufferGeometry, brim: THREE.BufferGeometry, z: number): THREE.BufferGeometry {
+  brim.translate(0, 0.004, z);
+  return mergeGeometries([top, brim], false)!;
+}
+
 // 身體部位表（表驅動）：每種部位一個 InstancedMesh。per = 每人幾個（手腳各 2），anchors 取出該部位的錨點。
-interface Part { mesh: THREE.InstancedMesh; per: number; anchors: (f: Figure) => THREE.Object3D[] }
+interface Part { mesh: THREE.InstancedMesh; per: number; anchors: (f: Figure) => THREE.Object3D[]; hat?: number } // hat：帽子部位只畫給戴這種帽子的人
 
 const LOAD_COLORS = [new THREE.Color('#d9b25a'), new THREE.Color('#7a5532'), new THREE.Color('#5a8fb8')];
 
@@ -80,7 +102,7 @@ function bubbleTex(text: string, color: string): THREE.Texture {
 export class People {
   group = new THREE.Group();
   figures: Figure[] = [];
-  private parts!: Record<'torso' | 'skull' | 'hair' | 'arm' | 'leg' | 'sack', Part>;
+  private parts!: Record<'torso' | 'skull' | 'hair' | 'arm' | 'leg' | 'sack' | 'straw' | 'cap' | 'hard' | 'helm', Part>;
   private h: Int32Array;
   private plaza: number;
   private ring: THREE.Mesh;
@@ -95,14 +117,14 @@ export class People {
     const n = Math.max(MAX_POP, residents.length);
     // 所有部位共用一個白色材質，顏色改由每個實例的 instanceColor 決定
     const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 });
-    const make = (geo: THREE.BufferGeometry, per: number, anchors: (f: Figure) => THREE.Object3D[]): Part => {
-      const mesh = new THREE.InstancedMesh(geo, mat, n * per);
+    const make = (geo: THREE.BufferGeometry, per: number, anchors: (f: Figure) => THREE.Object3D[], hat?: number, own?: THREE.Material): Part => {
+      const mesh = new THREE.InstancedMesh(geo, own ?? mat, n * per);
       mesh.count = 0; // 由 addFigures 依實際人數調高
       mesh.castShadow = true;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.frustumCulled = false; // 實例會到處走，用整體包圍盒裁切會誤判
       this.group.add(mesh);
-      return { mesh, per, anchors };
+      return { mesh, per, anchors, hat };
     };
     this.parts = {
       // 面數依畫面上的實際大小取：近拉時一顆頭只有十幾個像素，8×6 段已經看起來是圓的（200 人時省下約 60% 的三角形）
@@ -112,6 +134,12 @@ export class People {
       arm: make(new THREE.CapsuleGeometry(0.024, 0.1, 1, 4), 2, f => [f.armLA, f.armRA]),
       leg: make(new THREE.CapsuleGeometry(0.03, 0.12, 1, 5), 2, f => [f.legLA, f.legRA]),
       sack: make(new THREE.SphereGeometry(0.075, 6, 4), 1, f => [f.sack]),
+      // 帽子（第 6-3 段）：每種一個 InstancedMesh，沒戴的人寫入縮放 0 的矩陣。帽緣用 mergeGeometries 和帽頂合成一個幾何體。
+      straw: make(new THREE.CylinderGeometry(0.015, 0.14, 0.065, 10), 1, f => [f.hatA], 1),
+      cap: make(brimmed(new THREE.SphereGeometry(0.074, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.BoxGeometry(0.1, 0.01, 0.07), 0.07), 1, f => [f.hatA], 2),
+      hard: make(brimmed(new THREE.SphereGeometry(0.082, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.CylinderGeometry(0.1, 0.1, 0.012, 10), 0), 1, f => [f.hatA], 3),
+      helm: make(new THREE.SphereGeometry(0.115, 10, 8), 1, f => [f.hatA], 4,
+        new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.4, depthWrite: false })),
       // [舊代碼備查 2026-12-01] 原本頭 12×10 段、軀幹 4×8、手腳 3×6；40 人時無所謂，204 人時居民占全場約 20 萬個三角形。
       // torso (0.075, 0.13, 4, 8)、skull (12, 10)、hair (12, 8)、arm (3, 6)、leg (3, 6)、sack (8, 6)
     };
@@ -131,7 +159,7 @@ export class People {
       const f = new Figure(r);
       this.figures.push(f);
       this.group.add(f.root);
-      const shirt = SHIRTS[r.home % SHIRTS.length];
+      const shirt = ERA_CLOTHES[1].shirts[r.home % ERA_CLOTHES[1].shirts.length]; // 只是初值，dress() 會依時代重設
       this.parts.torso.mesh.setColorAt(i, c.set(shirt));
       this.parts.arm.mesh.setColorAt(i * 2, c); this.parts.arm.mesh.setColorAt(i * 2 + 1, c);
       this.parts.skull.mesh.setColorAt(i, c.set(SKINS[r.id % SKINS.length]));
@@ -143,6 +171,28 @@ export class People {
       part.mesh.count = this.figures.length * part.per;
       if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
     }
+  }
+
+  // dress：依時代與職業決定每個人的上衣、褲子與帽子；只有配色鍵變了才重寫顏色（換時代、換工作、長大、搬家時）。
+  // 為什麼不每幀重寫：402 人 × 7 個部位的顏色上傳到 GPU 不便宜，大部分時間沒有人換衣服。
+  private dress(cur: Snapshot): void {
+    const era = ERA_CLOTHES[cur.era];
+    const c = new THREE.Color();
+    let dirty = false;
+    cur.residents.forEach((r, i) => {
+      const f = this.figures[i];
+      const hat = r.age < 14 ? 0 : era.hat[r.workplace >= 0 ? 1 : 0];
+      const look = `${cur.era}.${r.home}.${hat}`;
+      if (look === f.look) return;
+      f.look = look; f.hat = hat; dirty = true;
+      const shirt = era.shirts[r.home % era.shirts.length];
+      this.parts.torso.mesh.setColorAt(i, c.set(shirt));
+      this.parts.arm.mesh.setColorAt(i * 2, c); this.parts.arm.mesh.setColorAt(i * 2 + 1, c);
+      this.parts.leg.mesh.setColorAt(i * 2, c.set(era.pants)); this.parts.leg.mesh.setColorAt(i * 2 + 1, c);
+      if (hat === 2) this.parts.cap.mesh.setColorAt(i, c.set(era.cap));
+      else if (hat > 0) this.parts[(['', 'straw', '', 'hard', 'helm'] as const)[hat] as 'straw'].mesh.setColorAt(i, c.set(HAT_COLORS[hat]));
+    });
+    if (dirty) for (const part of Object.values(this.parts)) if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
   }
 
   private worldPos(r: ResidentView, out: THREE.Vector3): THREE.Vector3 {
@@ -161,6 +211,7 @@ export class People {
     const a = new THREE.Vector3(), b = new THREE.Vector3();
     const plaza = new THREE.Vector3(cellX(this.plaza % GRID), 0, cellZ((this.plaza / GRID) | 0));
     if (cur.residents.length > this.figures.length) this.addFigures(cur.residents);
+    this.dress(cur);
     cur.residents.forEach((r, i) => {
       const f = this.figures[i];
       const p = prev.residents[i] ?? r; // 剛出生、上一張快照還沒有這個人：直接用這一張的位置
@@ -254,7 +305,7 @@ export class People {
     for (const part of Object.values(this.parts)) {
       this.figures.forEach((f, i) => {
         part.anchors(f).forEach((a, k) => {
-          const show = f.root.visible && (a !== f.sack || f.sack.visible);
+          const show = f.root.visible && (a !== f.sack || f.sack.visible) && (part.hat === undefined || part.hat === f.hat);
           part.mesh.setMatrixAt(i * part.per + k, show ? a.matrixWorld : zero);
         });
       });

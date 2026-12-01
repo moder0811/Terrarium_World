@@ -17,12 +17,15 @@ const SPEEDS: [string, number][] = [['暫停', 0], ['1×', 1], ['8×', 8], ['64�
 const FAST_TPS = 64 * BASE_TPS;   // 64× 以上：個體動畫簡化、地形與面板降頻更新
 
 const stage = new Stage($('stage'));
+// 開發模式才有的除錯掛勾：在瀏覽器主控台用 __stage.focusCell(格子編號) 把鏡頭對準某一格（截圖驗收用）。正式版建置時這行會被移除。
+if (import.meta.env.DEV) (window as unknown as { __stage: Stage }).__stage = stage;
 const worker = new Worker(new URL('./worker/sim.worker.ts', import.meta.url), { type: 'module' });
 const send = (m: ToWorker) => worker.postMessage(m);
 
 let map: StaticMap | null = null;
 let seed = -1;
 let prev: Snapshot | null = null, cur: Snapshot | null = null;
+if (import.meta.env.DEV) (window as unknown as { __snap: () => Snapshot | null }).__snap = () => cur; // 除錯用：讀目前的快照
 let curAt = 0, interval = 500;       // 最近一張快照的到達時間，與兩張快照的間隔（毫秒）
 let stepMs = 0, tpsTarget = BASE_TPS, tpsActual = 0;
 let speedIdx = 1;                  // 目前速度檔（SPEEDS 的索引）

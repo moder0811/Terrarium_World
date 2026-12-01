@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { HOUSE_STYLE, Workplaces } from './buildings.ts';
 import { Houses } from './houses.ts';
+import { Sky } from './sky.ts';
 import { FateFx } from './fate.ts';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -59,6 +60,7 @@ export class Stage {
   fate!: FateFx;
   people!: People;
   rain = new Rain();
+  sky = new Sky();           // 太陽、月亮與季節日照（第 6-3 段）
   snow!: Snow;
   private map!: StaticMap;
   quality: Quality = 'high';
@@ -103,7 +105,7 @@ export class Stage {
     this.lamp.position.set(-70, 95, 40);
     this.scene.add(this.lamp, this.lamp.target);
 
-    this.scene.add(makeBase(), this.world, this.glass.mesh);
+    this.scene.add(makeBase(), this.world, this.glass.mesh, this.sky.group);
     this.world.add(this.rain.mesh);
 
     // 後製：一般繪製 → 環境光遮蔽（接縫與角落變暗，模型感更強）→ 移軸模糊（水平、垂直各一次）→ 色調輸出
@@ -185,17 +187,30 @@ export class Stage {
     this.gtao.setSize(Math.max(2, w * pr * k), Math.max(2, h * pr * k));
   }
 
-  // setTime：依遊戲內時刻擺太陽；回傳夜晚程度（0 白天、1 深夜）。
-  private setTime(minuteOfDay: number, raining: boolean): number {
-    const t = minuteOfDay / 1440;
-    const elev = Math.sin((t - 0.25) * Math.PI * 2);           // 6 點日出、12 點最高、18 點日落
-    const az = (t - 0.25) * Math.PI * 2;
-    const up = Math.max(0, elev);
-    this.sun.position.set(Math.cos(az) * 60, 10 + up * 80, Math.sin(az) * 25 + 30);
+  // setTime：依遊戲內時刻與季節擺太陽、月亮（計算在 sky.ts）；回傳夜晚程度（0 白天、1 深夜）。
+  // [舊代碼備查 2026-12-01] 原本一年四季都是 6 點日出、18 點日落，太陽軌跡固定；第 6-3 段改成依季節變化，並畫出太陽與月亮。
+  // private setTime(minuteOfDay: number, raining: boolean): number {
+  // const t = minuteOfDay / 1440;
+  // const elev = Math.sin((t - 0.25) * Math.PI * 2);           // 6 點日出、12 點最高、18 點日落
+  // const az = (t - 0.25) * Math.PI * 2;
+  // const up = Math.max(0, elev);
+  // this.sun.position.set(Math.cos(az) * 60, 10 + up * 80, Math.sin(az) * 25 + 30);
+  // const warm = 1 - Math.min(1, up * 3);
+  // this.sun.color.set('#fff4e0').lerp(new THREE.Color('#ff9a5a'), warm * 0.8);
+  // this.sun.intensity = up > 0 ? (0.4 + up * 2.6) * (raining ? 0.35 : 1) : 0;
+  // const night = 1 - Math.min(1, Math.max(0, (elev + 0.08) * 5));
+  // this.hemi.intensity = 0.18 + (1 - night) * 0.5 * (raining ? 0.7 : 1);
+  // this.hemi.color.set('#bcd4ff').lerp(new THREE.Color('#2a3558'), night);
+  // this.lamp.intensity = 2500 + night * 2500;
+  // return night;
+  // }
+  private setTime(tick: number, minuteOfDay: number, raining: boolean): number {
+    const { up, night, dir } = this.sky.update(tick, minuteOfDay);
+    this.sky.group.visible = !raining; // 下雨天看不到太陽和月亮（月光也一起關掉）
+    this.sun.position.set(dir.x * 60, 10 + up * 80, 30 + dir.z * 25);
     const warm = 1 - Math.min(1, up * 3);
     this.sun.color.set('#fff4e0').lerp(new THREE.Color('#ff9a5a'), warm * 0.8);
     this.sun.intensity = up > 0 ? (0.4 + up * 2.6) * (raining ? 0.35 : 1) : 0;
-    const night = 1 - Math.min(1, Math.max(0, (elev + 0.08) * 5));
     this.hemi.intensity = 0.18 + (1 - night) * 0.5 * (raining ? 0.7 : 1);
     this.hemi.color.set('#bcd4ff').lerp(new THREE.Color('#2a3558'), night);
     this.lamp.intensity = 2500 + night * 2500;
@@ -204,7 +219,7 @@ export class Stage {
 
   // frame：每一幀繪製。
   frame(prev: Snapshot, cur: Snapshot, alpha: number, dt: number, time: number, fast: boolean): void {
-    const night = this.setTime(cur.minuteOfDay, cur.raining);
+    const night = this.setTime(cur.tick, cur.minuteOfDay, cur.raining);
     this.village.setNight(night, time, cur.wood > 0);
     this.village.setWood(cur.wood);
     this.village.setEra(cur.era, HOUSE_STYLE[cur.era]);
