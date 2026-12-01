@@ -1,0 +1,600 @@
+<title>玻璃球紀元</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DotGothic16&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<style>
+/* 版面：左邊是桌燈下的雪花玻璃球（像素畫布），右邊是觀測台面板；手機時上下堆疊。刻意只做夜間單一主題。 */
+:root {
+  --desk: #141522;
+  --desk-2: #1c1e2e;
+  --panel: #202336;
+  --line: #34384f;
+  --fg: #ebe7dc;
+  --muted: #9095ad;
+  --lamp: #f0b45c;
+  --glass: #bfe3ff;
+  --good: #82d491;
+  --bad: #ef6f5e;
+  --font-pixel: "DotGothic16", "Noto Sans TC", ui-monospace, monospace;
+  --font-body: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { background: var(--desk); color: var(--fg); }
+body {
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.55;
+  padding-block: 20px 32px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  background:
+    radial-gradient(60rem 40rem at 30% 10%, rgba(240,180,92,0.10), transparent 60%),
+    var(--desk);
+  min-height: 100%;
+}
+.wrap { max-width: 1120px; margin: 0 auto; display: grid; gap: 18px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: 30px; margin: 0; letter-spacing: 0.06em; color: var(--lamp); text-wrap: balance; }
+header p { margin: 0; color: var(--muted); max-width: 60ch; }
+.main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 820px) { .main { grid-template-columns: minmax(0, 1fr); } }
+
+.stage { position: relative; background: var(--desk-2); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.stage canvas { display: block; width: 100%; height: auto; aspect-ratio: 1 / 1; image-rendering: pixelated; max-width: 100%; }
+.era-tag { position: absolute; left: 12px; top: 12px; font-family: var(--font-pixel); font-size: 15px; padding: 3px 10px; border-radius: 3px; background: rgba(20,21,34,0.78); border: 1px solid var(--line); }
+.era-tag b { color: var(--lamp); font-weight: 400; }
+.year-tag { position: absolute; right: 12px; top: 12px; font-family: var(--font-pixel); font-size: 15px; padding: 3px 10px; border-radius: 3px; background: rgba(20,21,34,0.78); border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+
+.ending { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(12,13,22,0.82); padding: 20px; }
+.ending .card { max-width: 380px; text-align: center; display: grid; gap: 10px; }
+.ending h2 { font-family: var(--font-pixel); font-weight: 400; font-size: 28px; margin: 0; color: var(--lamp); }
+.ending p { margin: 0; color: var(--fg); }
+.ending dl { display: grid; grid-template-columns: auto auto; gap: 4px 14px; justify-content: center; margin: 4px 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ending dd { margin: 0; color: var(--fg); text-align: left; font-family: var(--font-pixel); }
+
+.panel { display: grid; gap: 14px; min-width: 0; }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+.box h3 { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: 0.12em; color: var(--muted); }
+
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+.stat { display: grid; gap: 3px; }
+.stat .k { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+.stat .v { font-family: var(--font-pixel); font-size: 15px; font-variant-numeric: tabular-nums; }
+.bar { height: 6px; background: var(--desk); border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--lamp); transition: width .2s linear; }
+.bar.good i { background: var(--good); }
+.bar.bad i { background: var(--bad); }
+.bar.glass i { background: var(--glass); }
+.wide { grid-column: 1 / -1; }
+
+.speed { display: grid; gap: 6px; }
+.speed-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.speed-row output { font-family: var(--font-pixel); color: var(--lamp); }
+input[type="range"] { width: 100%; accent-color: var(--lamp); }
+.ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+
+.acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.acts button, .btn {
+  font: inherit; color: var(--fg); background: var(--desk-2); border: 1px solid var(--line);
+  border-radius: 4px; padding: 8px 10px; text-align: left; cursor: pointer; display: grid; gap: 1px;
+}
+.acts button:hover:not(:disabled), .btn:hover { border-color: var(--lamp); }
+.acts button:focus-visible, .btn:focus-visible, input:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+.acts button:disabled { opacity: 0.45; cursor: not-allowed; }
+.acts button b { font-weight: 500; }
+.acts button small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.btn { text-align: center; background: var(--lamp); color: #1b1408; border-color: var(--lamp); font-weight: 700; }
+
+.thermo-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.thermo-row output { font-family: var(--font-pixel); color: var(--fg); }
+
+.log { list-style: none; margin: 0; padding: 0; max-height: 210px; overflow-y: auto; display: grid; gap: 4px; font-size: 13px; }
+.log li { display: grid; grid-template-columns: 5.2em 1fr; gap: 8px; }
+.log li span { font-family: var(--font-pixel); color: var(--muted); font-variant-numeric: tabular-nums; }
+.log li.good { color: var(--good); }
+.log li.bad { color: var(--bad); }
+.log li.era { color: var(--lamp); }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>玻璃球紀元</h1>
+    <p>書桌上的雪花玻璃球裡住著一群小小人。拉動時間、調溫度、加水或搖一搖，看他們能不能走到造出火箭、離開玻璃球的那一天。</p>
+  </header>
+
+  <div class="main">
+    <div class="stage">
+      <canvas id="cv" width="240" height="240" aria-label="雪花玻璃球裡的文明"></canvas>
+      <div class="era-tag">時代 <b id="eraName">石器時代</b></div>
+      <div class="year-tag" id="yearTag">第 0 年</div>
+      <div class="ending" id="ending" hidden>
+        <div class="card">
+          <h2 id="endTitle"></h2>
+          <p id="endText"></p>
+          <dl>
+            <dt>持續</dt><dd id="endYears"></dd>
+            <dt>人口高峰</dt><dd id="endPeak"></dd>
+            <dt>戰爭次數</dt><dd id="endWars"></dd>
+            <dt>最高時代</dt><dd id="endEra"></dd>
+          </dl>
+          <button class="btn" id="restart" type="button">再養一球</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="box">
+        <h3>觀測</h3>
+        <div class="stats">
+          <div class="stat"><div class="k">人口</div><div class="v" id="sPop">0</div></div>
+          <div class="stat"><div class="k">存糧</div><div class="v" id="sFood">0</div></div>
+          <div class="stat wide"><div class="k"><span id="techLabel">科技 → 農耕時代</span><span id="techPct">0%</span></div><div class="bar"><i id="bTech"></i></div></div>
+          <div class="stat"><div class="k"><span>溫度</span><span id="sTemp">18°C</span></div><div class="bar" id="tempBar"><i id="bTemp"></i></div></div>
+          <div class="stat"><div class="k"><span>水量</span><span id="sWater">55</span></div><div class="bar glass"><i id="bWater"></i></div></div>
+          <div class="stat"><div class="k"><span>汙染</span><span id="sPoll">0</span></div><div class="bar bad"><i id="bPoll"></i></div></div>
+          <div class="stat"><div class="k"><span>緊張度</span><span id="sTens">0</span></div><div class="bar bad"><i id="bTens"></i></div></div>
+          <div class="stat wide" id="rocketStat" hidden><div class="k"><span>火箭建造</span><span id="sRocket">0%</span></div><div class="bar good"><i id="bRocket"></i></div></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>時間</h3>
+        <div class="speed">
+          <div class="speed-row"><label for="speed">快轉速度</label><output id="speedOut">每秒 4 年</output></div>
+          <input type="range" id="speed" min="0" max="4" step="1" value="2">
+          <div class="ticks"><span>暫停</span><span>1×</span><span>4×</span><span>12×</span><span>40×</span></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>介入</h3>
+        <div class="speed">
+          <div class="thermo-row"><label for="thermo">恆溫旋鈕</label><output id="thermoOut">±0°C</output></div>
+          <input type="range" id="thermo" min="-15" max="15" step="1" value="0">
+        </div>
+        <div class="acts" id="acts"></div>
+      </div>
+
+      <div class="box">
+        <h3>年表</h3>
+        <ul class="log" id="log"></ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===== 基本工具 =====
+// clamp：把數值夾在上下限之間，模擬中到處要用來防止數值爆掉。
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+// 把 #rrggbb 轉成 [r,g,b]，方便做顏色混合。
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+// mix：兩個顏色依比例 t 線性內插（lerp），用來讓天空隨溫度、汙染漸變。
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * clamp(t, 0, 1)));
+const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+// ===== 時代表：表驅動，每個時代的承載量、產糧效率、下一時代門檻 =====
+const ERAS = [
+  { name: '石器時代', cap: 70,   prod: 1.08, next: 120 },
+  { name: '農耕時代', cap: 260,  prod: 1.32, next: 520 },
+  { name: '工業時代', cap: 900,  prod: 1.6,  next: 1500 },
+  { name: '太空時代', cap: 1600, prod: 1.85, next: Infinity },
+];
+const SPEEDS = [0, 1, 4, 12, 40]; // 每秒經過幾年
+
+// ===== 遊戲狀態 =====
+let S;
+// newGame：建立一顆全新的玻璃球。
+function newGame() {
+  S = {
+    year: 0, era: 0, pop: 12, food: 30, mat: 0, tech: 0,
+    temp: 18, tempOff: 0, water: 55, poll: 0, tension: 5, rocket: 0,
+    peak: 12, wars: 0, ended: null, launching: false, rocketY: 0,
+    avail: {}, flags: {}, warFx: 0, shakeFx: 0, flash: 0,
+  };
+  slots = SLOT_X.map(x => ({ x, built: false, lvl: 0 }));
+  people = [];
+  logEl.innerHTML = '';
+  addLog('一群小小人在玻璃球裡醒來。', 'era');
+  endingEl.hidden = true;
+}
+
+// ===== 年表 =====
+const logEl = document.getElementById('log');
+// addLog：在年表最上方加一筆事件，最多保留 60 筆。
+function addLog(text, cls = '') {
+  const li = document.createElement('li');
+  if (cls) li.className = cls;
+  li.innerHTML = `<span>第 ${S.year} 年</span>`;
+  li.appendChild(document.createTextNode(text));
+  logEl.prepend(li);
+  while (logEl.children.length > 60) logEl.lastChild.remove();
+}
+// once：同一類事件只記一次（例如「第一次飢荒」），避免年表洗版。
+function once(key, text, cls) { if (!S.flags[key]) { S.flags[key] = true; addLog(text, cls); } }
+
+// ===== 一年的模擬 =====
+// step：推進一年。順序是氣候 → 糧食 → 人口 → 科技 → 汙染 → 社會 → 結局判定。
+function step() {
+  const E = ERAS[S.era];
+  S.year++;
+
+  // 氣候：基準 18°C，汙染造成溫室效應；旋鈕的偏移量逐年往設定值靠攏（像暖氣慢慢加熱）。
+  S.tempOff += (thermoTarget - S.tempOff) * 0.15;
+  S.temp = 18 + S.poll * 0.12 + S.tempOff;
+  // 水量：固定降雨 0.3，蒸發和水量、高溫成正比，平衡點約 55。
+  S.water = clamp(S.water + 0.3 - S.water * 0.0055 - Math.max(0, S.temp - 18) * 0.06, 0, 100);
+
+  // 環境適合度 0~1：溫度離 19°C 超過 4 度開始變差；水太少乾旱、太多淹水；汙染降低收成。
+  const climate = clamp(1 - (Math.abs(S.temp - 19) - 4) / 16, 0, 1);
+  const waterFit = S.water < 20 ? S.water / 20 : S.water > 85 ? Math.max(0.3, 1 - (S.water - 85) / 20) : 1;
+  const pollFit = 1 - S.poll / 150;
+
+  // 糧食：每人產量 × 環境；每人每年吃 1。
+  const prod = E.prod * climate * waterFit * pollFit;
+  S.food += S.pop * prod - S.pop;
+  let hungry = false;
+  if (S.food < 0) {
+    const deaths = Math.min(S.pop, -S.food * 0.6);
+    S.pop -= deaths; S.food = 0; hungry = true;
+    once('famine', '第一次飢荒，有人沒撐過冬天。', 'bad');
+  }
+  S.food = Math.min(S.food, S.pop * 4 + 40); // 存糧上限：吃不完的會壞掉
+
+  if (S.water > 92) { S.pop *= 0.98; once('flood', '大水淹進村子。', 'bad'); }
+  if (S.water < 8) once('drought', '湖快乾了，田裡裂出縫。', 'bad');
+  if (S.temp < 6) once('cold', '玻璃球裡下起真正的雪。', 'bad');
+  if (S.temp > 32) once('hot', '熱浪讓作物枯黃。', 'bad');
+
+  // 人口：logistic 成長（越接近承載量長得越慢），挨餓時反而減少。
+  const cap = Math.max(10, E.cap * climate * waterFit);
+  const growth = S.food > S.pop * 0.2 ? 0.045 * (1 - S.pop / cap) : -0.02;
+  S.pop = Math.max(0, S.pop + S.pop * growth);
+  S.peak = Math.max(S.peak, S.pop);
+  for (const m of [100, 500, 1000]) if (S.pop >= m) once('pop' + m, `人口突破 ${m}。`, 'good');
+
+  // 物資與科技：人越多、越安定，研究越快。sqrt 讓人口的邊際效益遞減。
+  S.mat += S.pop * 0.04 * (1 + S.era * 0.6);
+  const stability = clamp(1 - S.tension / 120, 0.2, 1);
+  S.tech += Math.sqrt(S.pop) * 0.35 * (1 + S.era * 0.4) * stability;
+  if (S.tech >= E.next && S.era < 3) {
+    S.era++;
+    const msg = ['他們學會播種，蓋起第一間房子。', '煙囪冒出黑煙，工業時代開始了。', '有人抬頭看見玻璃外的燈光，開始畫火箭。'][S.era - 1];
+    addLog(`進入${ERAS[S.era].name}：${msg}`, 'era');
+  }
+
+  // 汙染：工業時代最髒，太空時代技術較乾淨；每年自然消散 1%。
+  if (S.era >= 2) S.poll += S.pop * 0.0006 * (S.era === 2 ? 1 : 0.5);
+  S.poll = clamp(S.poll * 0.99, 0, 120);
+
+  // 緊張度：擁擠、挨餓、工業化、汙染都會累積，並以 1.5%/年 自然平息。
+  const dens = S.pop / cap;
+  S.tension += (dens > 0.9 ? 1.2 : -0.3) + (hungry ? 1.5 : 0) + (S.era >= 2 ? 0.4 : 0) + S.poll * 0.008;
+  S.tension = clamp(S.tension * 0.985, 0, 200);
+  if (S.tension >= 80 && S.era >= 1 && Math.random() < 0.04) {
+    S.wars++; S.pop *= 0.75; S.mat *= 0.7; S.tension -= 50; S.warFx = 2.5;
+    if (S.era >= 2) S.poll += 10;
+    addLog(S.era >= 2 ? '兩座城市開戰，工廠被炸毀。' : '部落為了土地打起來。', 'bad');
+  }
+
+  // 太空時代：用物資蓋火箭，社會越安定蓋得越快。
+  if (S.era === 3 && !S.launching) {
+    const use = Math.min(2, S.mat * 0.01) * stability;
+    S.rocket = Math.min(100, S.rocket + use); S.mat -= use * 20;
+    if (S.rocket >= 50) once('rocket50', '火箭已經蓋到一半。', 'good');
+    if (S.rocket >= 100) { S.launching = true; addLog('火箭點火！', 'era'); }
+  }
+
+  // 建築：人口越多開越多格；舊建築每年有機會翻新成目前時代的樣式。
+  const want = Math.min(slots.length, Math.ceil(Math.sqrt(S.pop) * 0.6));
+  slots.forEach((s, i) => {
+    if (i < want && !s.built) { s.built = true; s.lvl = S.era; }
+    if (i >= want + 2 && s.built && Math.random() < 0.1) s.built = false;
+    if (s.built && s.lvl < S.era && Math.random() < 0.06) s.lvl = S.era;
+  });
+
+  checkEnd();
+}
+
+// checkEnd：判斷四種結局。
+function checkEnd() {
+  if (S.ended) return;
+  if (S.pop < 1) return end('extinct');
+  if (S.poll >= 100 || S.temp >= 42) return end('eco');
+  if (S.era >= 2 && S.tension >= 140 && Math.random() < 0.08) return end('war');
+}
+
+const ENDINGS = {
+  escape:  ['離開玻璃球', '火箭撞穿了玻璃頂端。球裡安靜下來，桌上多了一個指甲大小的洞。'],
+  war:     ['戰火自毀',   '最後一場戰爭用上了他們最強的武器。玻璃內側蒙上一層灰。'],
+  eco:     ['環境崩潰',   '空氣和溫度都回不去了。城市還在，人已經不在。'],
+  extinct: ['文明消亡',   '最後一個小小人倒下。雪花還是照樣飄著。'],
+};
+const endingEl = document.getElementById('ending');
+// end：結束遊戲並顯示結局卡。
+function end(kind) {
+  S.ended = kind;
+  if (kind === 'war') S.flash = 1;
+  const [t, d] = ENDINGS[kind];
+  addLog(`結局：${t}`, kind === 'escape' ? 'good' : 'bad');
+  document.getElementById('endTitle').textContent = t;
+  document.getElementById('endText').textContent = d;
+  document.getElementById('endYears').textContent = `${S.year} 年`;
+  document.getElementById('endPeak').textContent = Math.round(S.peak);
+  document.getElementById('endWars').textContent = S.wars;
+  document.getElementById('endEra').textContent = ERAS[S.era].name;
+  setTimeout(() => { if (S.ended === kind) endingEl.hidden = false; }, kind === 'escape' ? 200 : 1200);
+}
+
+// ===== 介入按鈕：表驅動，新增一種介入只要加一列 =====
+const ACTIONS = [
+  { id: 'water', name: '加水', cd: 5,  run() { S.water = clamp(S.water + 18, 0, 100); addLog('天上落下一大杯水。'); } },
+  { id: 'drain', name: '抽水', cd: 5,  run() { S.water = clamp(S.water - 18, 0, 100); addLog('湖面一下子降了下去。'); } },
+  { id: 'gift',  name: '投下資源', cd: 15, run() { S.food += 40 + S.pop * 0.6; S.mat += 30 + S.pop * 0.2; S.tension = Math.max(0, S.tension - 10); addLog('一袋糧食和木材從天而降。', 'good'); } },
+  { id: 'spark', name: '靈感火花', cd: 40, run() {
+      if (S.era === 3) { S.rocket = Math.min(100, S.rocket + 12); addLog('工程師半夜想通了推進器的問題。', 'good'); }
+      else { const prev = S.era ? ERAS[S.era - 1].next : 0; S.tech += (ERAS[S.era].next - prev) * 0.2; addLog('有個小小人看著閃電，想到了新點子。', 'good'); }
+  } },
+  { id: 'clean', name: '淨化空氣', cd: 30, run() { S.poll = Math.max(0, S.poll - 15); addLog('一陣清風吹散了煙霧。', 'good'); } },
+  { id: 'shake', name: '搖晃玻璃球', cd: 25, run() {
+      S.pop *= 0.85; S.mat *= 0.9; S.tension = Math.max(0, S.tension - 40); S.shakeFx = 1.2;
+      snow.forEach(f => { f.vy = rand(-1.6, -0.4); f.vx = rand(-1, 1); });
+      addLog('大地震！倖存者放下爭執，一起重建。', 'bad');
+  } },
+];
+const actsEl = document.getElementById('acts');
+ACTIONS.forEach(a => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.id = 'act-' + a.id;
+  b.innerHTML = `<b>${a.name}</b><small></small>`;
+  b.addEventListener('click', () => {
+    if (S.ended || S.launching || (S.avail[a.id] || 0) > S.year) return;
+    a.run(); S.avail[a.id] = S.year + a.cd; checkEnd(); updateUI(true);
+  });
+  a.el = b; a.small = b.querySelector('small');
+  actsEl.appendChild(b);
+});
+
+// ===== 控制項 =====
+let speedIdx = 2, thermoTarget = 0;
+const speedEl = document.getElementById('speed'), thermoEl = document.getElementById('thermo');
+speedEl.addEventListener('input', () => {
+  speedIdx = +speedEl.value;
+  document.getElementById('speedOut').textContent = SPEEDS[speedIdx] ? `每秒 ${SPEEDS[speedIdx]} 年` : '暫停';
+});
+thermoEl.addEventListener('input', () => {
+  thermoTarget = +thermoEl.value;
+  document.getElementById('thermoOut').textContent = (thermoTarget > 0 ? '+' : thermoTarget < 0 ? '' : '±') + thermoTarget + '°C';
+});
+document.getElementById('restart').addEventListener('click', () => newGame());
+
+// ===== 畫面（240×240 低解析度畫布，CSS 放大後就是像素風） =====
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const CX = 120, CY = 110, R = 96, GY = 150; // 玻璃球圓心、半徑、地平線
+const SLOT_X = [86, 95, 104, 113, 122, 131, 140, 149, 158, 167, 176];
+const PAD_X = 192;
+let slots = [], people = [];
+const snow = Array.from({ length: 46 }, () => newFlake(true));
+const smoke = [];
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// newFlake：在球內隨機位置產生一片雪花。
+function newFlake(anywhere) {
+  const a = rand(0, Math.PI * 2), r = Math.sqrt(Math.random()) * (R - 6);
+  return { x: CX + Math.cos(a) * r, y: anywhere ? CY + Math.sin(a) * r : CY - R + rand(4, 20), vx: 0, vy: rand(0.05, 0.15), ph: rand(0, 6) };
+}
+
+// syncPeople：讓畫面上的小人數量追上人口（最多畫 70 個，人口更多時一個代表多人）。
+function syncPeople() {
+  const target = S.ended && S.ended !== 'escape' ? 0 : Math.min(70, Math.round(S.pop));
+  while (people.length < target) people.push({ x: rand(60, 185), y: Math.round(rand(152, 172)), dir: Math.random() < 0.5 ? -1 : 1, sp: rand(4, 9), shirt: ['#d65f4a', '#4a8bd6', '#e0c14d', '#6fbf73', '#c77dd6'][people.length % 5], step: rand(0, 1) });
+  if (people.length > target) people.length = target;
+}
+
+// inGlobe：判斷某點是否在玻璃球內（圓方程式 dx²+dy² < r²）。
+const inGlobe = (x, y, pad = 3) => (x - CX) ** 2 + (y - CY) ** 2 < (R - pad) ** 2;
+
+// drawBuilding：依時代畫出對應建築；遊戲以戰爭或環境崩潰結束時畫成廢墟。
+function drawBuilding(s) {
+  const x = s.x, ruin = S.ended === 'war' || S.ended === 'eco';
+  if (ruin) { ctx.fillStyle = '#4a4540'; ctx.fillRect(x - 3, GY - 3, 7, 3); ctx.fillRect(x - 1, GY - 5, 2, 2); return; }
+  if (s.lvl === 0) { // 帳篷
+    ctx.fillStyle = '#8a6239';
+    for (let i = 0; i < 5; i++) ctx.fillRect(x - i, GY - 5 + i, 1 + i * 2, 1);
+    ctx.fillStyle = '#3a2a1a'; ctx.fillRect(x, GY - 2, 1, 2);
+  } else if (s.lvl === 1) { // 農舍
+    ctx.fillStyle = '#c9b089'; ctx.fillRect(x - 3, GY - 5, 7, 5);
+    ctx.fillStyle = '#9b3d2e'; ctx.fillRect(x - 4, GY - 7, 9, 2); ctx.fillRect(x - 2, GY - 8, 5, 1);
+    ctx.fillStyle = '#4a3423'; ctx.fillRect(x, GY - 3, 1, 3);
+  } else if (s.lvl === 2) { // 工廠
+    ctx.fillStyle = '#6d6f78'; ctx.fillRect(x - 4, GY - 7, 8, 7);
+    ctx.fillStyle = '#50525a'; ctx.fillRect(x + 1, GY - 13, 2, 6);
+    ctx.fillStyle = '#e8c25a'; ctx.fillRect(x - 3, GY - 5, 1, 1); ctx.fillRect(x - 1, GY - 5, 1, 1);
+    if (Math.random() < 0.05 && !S.ended) smoke.push({ x: x + 2, y: GY - 14, life: 1 });
+  } else { // 玻璃高塔
+    ctx.fillStyle = '#7fb3d9'; ctx.fillRect(x - 2, GY - 18, 5, 18);
+    ctx.fillStyle = '#d4ecff'; ctx.fillRect(x - 1, GY - 16, 1, 14);
+    ctx.fillStyle = '#3d6b8f'; ctx.fillRect(x - 2, GY - 19, 5, 1);
+  }
+}
+
+// drawRocket：太空時代在右側發射台上畫出逐漸蓋高的火箭。
+function drawRocket() {
+  ctx.fillStyle = '#5b5d66'; ctx.fillRect(PAD_X - 5, GY - 2, 11, 2); ctx.fillRect(PAD_X + 4, GY - 22, 1, 20);
+  const h = Math.max(2, Math.round(S.rocket / 100 * 18));
+  const top = GY - 2 - h - S.rocketY;
+  ctx.fillStyle = '#e6e6ea'; ctx.fillRect(PAD_X - 1, top, 3, h);
+  if (S.rocket >= 100) {
+    ctx.fillStyle = '#d65f4a'; ctx.fillRect(PAD_X, top - 2, 1, 2); ctx.fillRect(PAD_X - 2, top + h - 3, 1, 3); ctx.fillRect(PAD_X + 2, top + h - 3, 1, 3);
+    if (S.launching) { ctx.fillStyle = Math.random() < 0.5 ? '#f0b45c' : '#ef6f5e'; ctx.fillRect(PAD_X - 1, top + h, 3, 2 + Math.round(Math.random() * 3)); }
+  }
+}
+
+// render：每一格動畫重畫整個場景。dt 為秒數，用來讓動作速度和更新率無關。
+function render(dt) {
+  ctx.clearRect(0, 0, 240, 240);
+  const ox = S.shakeFx > 0 && !reduceMotion ? Math.round(rand(-2, 2)) : 0;
+  ctx.save(); ctx.translate(ox, 0);
+
+  // 底座（木頭）與銘牌
+  ctx.fillStyle = '#5a3b26'; ctx.beginPath(); ctx.moveTo(52, 192); ctx.lineTo(188, 192); ctx.lineTo(200, 228); ctx.lineTo(40, 228); ctx.fill();
+  ctx.fillStyle = '#714b31'; ctx.fillRect(50, 190, 140, 5);
+  ctx.fillStyle = '#3e2818'; ctx.fillRect(40, 226, 160, 3);
+  ctx.fillStyle = '#c9a25a'; ctx.fillRect(100, 207, 40, 9);
+  ctx.fillStyle = '#7a5a26'; ctx.fillRect(102, 209, 36, 5);
+
+  // 球內：天空、地面、湖、建築、人、雪
+  ctx.save();
+  ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.clip();
+  const tNorm = (S.temp + 5) / 50;
+  let sky = tNorm < 0.46 ? mix(hex('#a9c6e0'), hex('#78acd8'), tNorm / 0.46) : mix(hex('#78acd8'), hex('#e3a25f'), (tNorm - 0.46) / 0.4);
+  sky = mix(sky, hex('#8a7f68'), S.poll / 110);
+  if (S.ended === 'war') sky = mix(sky, hex('#3b3633'), 0.8);
+  if (S.ended === 'eco') sky = mix(sky, hex('#6b5a3a'), 0.6);
+  const g = ctx.createLinearGradient(0, CY - R, 0, GY);
+  g.addColorStop(0, rgb(mix(sky, [20, 22, 40], 0.45))); g.addColorStop(1, rgb(sky));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 240, GY);
+
+  // 遠山
+  ctx.fillStyle = rgb(mix(sky, [40, 50, 60], 0.55));
+  for (let x = 20; x < 220; x++) { const h = 10 + Math.sin(x * 0.07) * 5 + Math.sin(x * 0.19) * 3; ctx.fillRect(x, GY - h, 1, h); }
+
+  let ground = hex('#4f8a3c');
+  if (S.water < 25) ground = mix(ground, hex('#b39a5a'), 1 - S.water / 25);
+  if (S.temp < 6) ground = mix(ground, hex('#e3ebf0'), (6 - S.temp) / 8);
+  ground = mix(ground, hex('#5e5b45'), S.poll / 100);
+  ctx.fillStyle = rgb(ground); ctx.fillRect(0, GY, 240, 90);
+  ctx.fillStyle = rgb(mix(ground, [0, 0, 0], 0.2)); ctx.fillRect(0, GY, 240, 1);
+
+  // 農田（農耕時代以後）
+  if (S.era >= 1 && S.ended !== 'war' && S.ended !== 'eco') {
+    const fields = Math.min(6, slots.filter(s => s.built && s.lvl >= 1).length);
+    for (let i = 0; i < fields; i++) {
+      const fx = 92 + i * 15;
+      ctx.fillStyle = S.temp > 32 || S.water < 15 ? '#a08a4a' : '#8fae3c';
+      for (let r = 0; r < 3; r++) ctx.fillRect(fx, 176 + r * 3, 11, 1);
+    }
+  }
+
+  // 湖：寬度隨水量變化
+  const lw = 6 + S.water * 0.42, lh = 2 + S.water * 0.1;
+  ctx.fillStyle = S.temp < 2 ? '#d7e8f4' : S.poll > 50 ? '#5c6b5a' : '#3f7fc0';
+  ctx.beginPath(); ctx.ellipse(46, GY + 2, lw, lh, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fillRect(Math.round(40 - lw * 0.3), GY + 1, Math.round(lw * 0.5), 1);
+
+  slots.forEach(s => { if (s.built) drawBuilding(s); });
+  if (S.era === 3) drawRocket();
+
+  // 煙
+  for (let i = smoke.length - 1; i >= 0; i--) {
+    const p = smoke[i]; p.y -= dt * 6; p.x += dt * 2; p.life -= dt * 0.35;
+    if (p.life <= 0) { smoke.splice(i, 1); continue; }
+    ctx.fillStyle = `rgba(70,70,75,${(p.life * 0.7).toFixed(2)})`; ctx.fillRect(Math.round(p.x), Math.round(p.y), 2, 2);
+  }
+
+  // 小人：簡單的 3×5 像素，左右來回走
+  syncPeople();
+  const walk = SPEEDS[speedIdx] ? Math.min(3, 0.6 + SPEEDS[speedIdx] * 0.12) : 0;
+  const war = S.warFx > 0;
+  people.forEach((p, i) => {
+    p.x += p.dir * p.sp * dt * walk; p.step += dt * walk * 3;
+    if (p.x < 72 || p.x > 186 || Math.random() < 0.002) p.dir *= -1;
+    p.x = clamp(p.x, 72, 186);
+    const x = Math.round(p.x), y = p.y;
+    if (!inGlobe(x, y)) return;
+    ctx.fillStyle = '#f0cfa8'; ctx.fillRect(x, y - 5, 1, 1);
+    ctx.fillStyle = war ? (i % 2 ? '#d65f4a' : '#4a8bd6') : p.shirt; ctx.fillRect(x - 1, y - 4, 3, 2);
+    ctx.fillStyle = '#2b2b33';
+    if (Math.floor(p.step) % 2) { ctx.fillRect(x - 1, y - 2, 1, 2); ctx.fillRect(x + 1, y - 2, 1, 2); }
+    else ctx.fillRect(x, y - 2, 1, 2);
+  });
+  if (war) for (let k = 0; k < 3; k++) { ctx.fillStyle = Math.random() < 0.5 ? '#f0b45c' : '#ffffff'; ctx.fillRect(Math.round(rand(80, 180)), Math.round(rand(140, 172)), 2, 2); }
+
+  // 雪花：慢慢飄；搖晃後被拋起再落下
+  snow.forEach(f => {
+    f.ph += dt; f.vy = Math.min(f.vy + dt * 0.8, 0.15);
+    f.vx *= 0.97;
+    f.x += (f.vx + Math.sin(f.ph) * 0.04) * dt * 30; f.y += f.vy * dt * 30;
+    if (f.y > 186 || !inGlobe(f.x, f.y, 2)) Object.assign(f, newFlake(false));
+    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(Math.round(f.x), Math.round(f.y), 1, 1);
+  });
+
+  if (S.flash > 0) { ctx.fillStyle = `rgba(255,250,235,${S.flash.toFixed(2)})`; ctx.fillRect(0, 0, 240, 240); }
+  ctx.restore();
+
+  // 玻璃：外框與反光
+  ctx.strokeStyle = 'rgba(191,227,255,0.55)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(CX, CY, R - 9, Math.PI * 1.08, Math.PI * 1.36); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(CX + 50, CY - 62, 3, 3);
+
+  // 火箭穿出玻璃後的破洞
+  if (S.ended === 'escape') {
+    ctx.fillStyle = '#141522'; ctx.fillRect(PAD_X - 18, 18, 4, 3);
+    ctx.strokeStyle = 'rgba(191,227,255,0.8)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(PAD_X - 22, 16); ctx.lineTo(PAD_X - 16, 19); ctx.lineTo(PAD_X - 10, 14); ctx.moveTo(PAD_X - 16, 19); ctx.lineTo(PAD_X - 18, 26); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ===== 面板更新 =====
+const $ = id => document.getElementById(id);
+let uiTimer = 0;
+// updateUI：把狀態寫回面板；一般每 0.1 秒更新一次，force 時立即更新。
+function updateUI(force) {
+  if (!force && uiTimer < 0.1) return; uiTimer = 0;
+  const E = ERAS[S.era];
+  $('eraName').textContent = E.name;
+  $('yearTag').textContent = `第 ${S.year} 年`;
+  $('sPop').textContent = Math.round(S.pop).toLocaleString();
+  $('sFood').textContent = Math.round(S.food).toLocaleString();
+  if (S.era < 3) {
+    const prev = S.era ? ERAS[S.era - 1].next : 0;
+    const pct = clamp((S.tech - prev) / (E.next - prev), 0, 1);
+    $('techLabel').textContent = `科技 → ${ERAS[S.era + 1].name}`;
+    $('techPct').textContent = Math.round(pct * 100) + '%';
+    $('bTech').style.width = pct * 100 + '%';
+  } else { $('techLabel').textContent = '科技已達頂點'; $('techPct').textContent = ''; $('bTech').style.width = '100%'; }
+  $('sTemp').textContent = S.temp.toFixed(1) + '°C';
+  $('bTemp').style.width = clamp((S.temp + 5) / 50, 0, 1) * 100 + '%';
+  $('tempBar').className = 'bar ' + (S.temp > 30 || S.temp < 8 ? 'bad' : 'good');
+  $('sWater').textContent = Math.round(S.water);
+  $('bWater').style.width = S.water + '%';
+  $('sPoll').textContent = Math.round(S.poll);
+  $('bPoll').style.width = clamp(S.poll, 0, 100) + '%';
+  $('sTens').textContent = Math.round(S.tension);
+  $('bTens').style.width = clamp(S.tension / 1.4, 0, 100) + '%';
+  $('rocketStat').hidden = S.era < 3;
+  $('sRocket').textContent = Math.round(S.rocket) + '%';
+  $('bRocket').style.width = S.rocket + '%';
+  ACTIONS.forEach(a => {
+    const left = (S.avail[a.id] || 0) - S.year;
+    a.el.disabled = !!S.ended || S.launching || left > 0;
+    a.small.textContent = left > 0 ? `冷卻 ${left} 年` : (a.id === 'spark' && S.era === 3 ? '加快火箭' : '可使用');
+  });
+}
+
+// ===== 主迴圈 =====
+let last = performance.now(), acc = 0;
+// frame：requestAnimationFrame 每秒約 60 次呼叫；用累加器把「每秒 N 年」換算成固定的年度步進，畫面卡頓也不會跳年。
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (!S.ended && !S.launching) {
+    acc += dt * SPEEDS[speedIdx];
+    let n = 0;
+    while (acc >= 1 && n < 60 && !S.ended && !S.launching) { step(); acc -= 1; n++; }
+  }
+  if (S.launching && !S.ended) { S.rocketY += dt * (8 + S.rocketY * 1.5); if (S.rocketY > 150) end('escape'); }
+  S.warFx = Math.max(0, S.warFx - dt); S.shakeFx = Math.max(0, S.shakeFx - dt); S.flash = Math.max(0, S.flash - dt * 0.6);
+  uiTimer += dt;
+  render(dt); updateUI();
+  requestAnimationFrame(frame);
+}
+
+newGame();
+updateUI(true);
+requestAnimationFrame(frame);
+</script>

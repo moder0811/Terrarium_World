@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>玻璃球紀元</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <div id="stage"></div>
+
+  <header class="bar">
+    <div class="brand">玻璃球紀元 <small>介入與結局</small></div>
+    <div class="clock"><span id="time">—</span><span id="weather" class="chip">晴</span></div>
+    <div class="speeds" role="group" aria-label="快轉速度" id="speeds"></div>
+    <div class="acts">
+      <select id="stormKind" aria-label="雨勢">
+        <option value="6,8">小雨（每小時 6mm × 8 小時）</option>
+        <option value="14,16" selected>暴雨（每小時 14mm × 16 小時）</option>
+        <option value="22,24">豪雨（每小時 22mm × 24 小時）</option>
+      </select>
+      <button id="btnStorm" type="button">降下這場雨</button>
+      <button id="btnShake" type="button">搖晃玻璃球</button>
+    </div>
+    <div class="acts acts2">
+      <label class="temp">恆溫 <input id="temp" type="range" min="-10" max="10" step="1" value="0" aria-label="恆溫旋鈕"><output id="tempOut">0°C</output></label>
+      <button data-cmd="drain" type="button">抽水</button>
+      <button data-cmd="drop" type="button">投下糧食與柴</button>
+      <button data-cmd="spark" type="button">靈感火花</button>
+      <button data-cmd="purify" type="button">淨化空氣</button>
+      <button data-cmd="enemy" class="card-btn" type="button">事件卡：敵國來襲</button>
+      <button data-cmd="alien" class="card-btn" type="button">事件卡：外星人入侵</button>
+    </div>
+  </header>
+
+  <aside class="side">
+    <section class="box">
+      <h2>時代 <b id="era" class="era">—</b></h2>
+      <meter id="techBar" min="0" max="100" value="0" aria-label="研究進度"></meter>
+      <div class="sub" id="eraSub">—</div>
+      <div class="sub" id="sites">—</div>
+      <div class="sub" id="society">—</div>
+    </section>
+    <section class="box">
+      <h2>穀倉</h2>
+      <div class="granary"><b id="food">—</b><span>份存糧</span></div>
+      <div class="sub" id="foodSub">—</div>
+      <div class="sub" id="supply">—</div>
+      <canvas id="spark" width="280" height="54" aria-label="每日存糧變化"></canvas>
+    </section>
+    <section class="box">
+      <h2>田區</h2>
+      <table class="areas">
+        <thead><tr><th>田區</th><th>生長</th><th>成熟</th><th>泡水</th><th>爛掉</th><th>累計損失</th></tr></thead>
+        <tbody id="areas"></tbody>
+      </table>
+    </section>
+    <section class="box log-box">
+      <h2>年表 <small>點「原因」可往回追</small></h2>
+      <ol id="log" class="log"></ol>
+    </section>
+  </aside>
+
+  <section id="card" class="card" hidden>
+    <button class="x" id="cardClose" type="button" aria-label="關閉">×</button>
+    <h3 id="cName"></h3>
+    <div class="meta" id="cMeta"></div>
+    <p id="cDoing"></p>
+    <p class="why" id="cWhy"></p>
+    <div class="needs">
+      <label>飢餓<meter id="nHunger" min="0" max="1000" low="350" high="800" optimum="0"></meter></label>
+      <label>體力<meter id="nEnergy" min="0" max="1000" low="200" high="600" optimum="1000"></meter></label>
+      <label>想說話<meter id="nSocial" min="0" max="1000" low="400" high="800" optimum="0"></meter></label>
+    </div>
+    <label class="follow"><input type="checkbox" id="cFollow"> 鏡頭跟著他</label>
+  </section>
+
+  <footer class="perf">
+    <span id="perf">—</span>
+    <button id="btnSave" type="button">存檔</button>
+    <button id="btnLoad" type="button">讀檔</button>
+    <button id="btnVerify" type="button">重播驗證</button>
+    <button id="btnQuality" type="button">畫質：高</button>
+    <span id="toast" role="status"></span>
+  </footer>
+
+  <section id="ending" class="ending-card" hidden>
+    <h2 id="endTitle"></h2>
+    <p id="endText"></p>
+    <p class="sub" id="endStats"></p>
+    <button id="btnRestart" type="button">換一顆新的玻璃球</button>
+  </section>
+
+  <div class="hint" id="hint">滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放。點居民看他在做什麼。</div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>
