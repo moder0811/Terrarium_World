@@ -260,8 +260,14 @@ $('wheelBtn').addEventListener('click', () => (wheel.isOpen ? wheel.close() : wh
 // ===== 重要事件提示條 =====
 // 年表收起來時，玩家仍要知道大事發生了：新時代、外敵、結局、饑荒等在畫面上方淡入幾秒。
 // 2048× 時事件會連發，只顯示最新一筆。
-const TICKER_KINDS = new Set(['era', 'built', 'invade', 'repelled', 'ending', 'famine', 'flood', 'smog', 'wood-out', 'spark', 'storm']);
-const BAD_KINDS = new Set(['famine', 'flood', 'smog', 'wood-out', 'invade', 'ending']);
+// [舊代碼備查 2026-12-01] 原本只有大事與暴雨、靈感火花會跳提示；投糧、抽水、淨化、恆溫、搖晃只寫進年表，
+// 年表收著時畫面看起來像按了沒反應（使用者回報「一開始沒反應」）。改成玩家每個主動操作的回應都跳提示。
+// const TICKER_KINDS = new Set(['era', 'built', 'invade', 'repelled', 'ending', 'famine', 'flood', 'smog', 'wood-out', 'spark', 'storm']);
+// const BAD_KINDS = new Set(['famine', 'flood', 'smog', 'wood-out', 'invade', 'ending']);
+// 會跳到畫面上方的事件：大事，以及玩家每個操作的回應（PLAYER_KINDS），讓按下去一定看得到結果。
+const PLAYER_KINDS = ['storm', 'shake', 'temp', 'drain', 'drop', 'spark', 'purify', 'invade', 'invade-no', 'greenhouse'];
+const TICKER_KINDS = new Set(['era', 'built', 'repelled', 'ending', 'famine', 'flood', 'smog', 'wood-out', ...PLAYER_KINDS]);
+const BAD_KINDS = new Set(['famine', 'flood', 'smog', 'wood-out', 'invade', 'invade-no', 'ending']);
 let tickerTimer = 0;
 function ticker(text: string, bad = false): void {
   const t = $('ticker'); t.textContent = text; t.classList.toggle('bad', bad); t.classList.add('show');
