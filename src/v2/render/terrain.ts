@@ -39,6 +39,11 @@ export class Terrain {
   constructor(map: TaipeiMap) {
     this.readonlyMap = map;
     this.colors = this.cellColors();
+    this.build();
+  }
+
+  // build：建立所有分塊（三種精細度）與水面。
+  private build(): void {
     for (let cy = 0; cy < CHUNKS_Y; cy++) for (let cx = 0; cx < CHUNKS_X; cx++) {
       const lod = new THREE.LOD();
       for (const L of LODS) {
@@ -57,7 +62,17 @@ export class Terrain {
     this.group.add(this.waterMesh());
   }
 
-  // cellColors：依地表種類、坡度、雜訊算出每格顏色。陡坡偏岩石色，讓山的稜線看得出來。
+  // rebuild：換年代時地形改變（瑠公圳加蓋、基隆河截彎取直、眷村變公園，見 mapgen.ts 的 eraTerrain），整張重建。
+  // 一局只會發生三次，約 0.1–0.2 秒，不必只重建變動的分塊。
+  rebuild(map: TaipeiMap): void {
+    this.group.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
+    this.group.clear();
+    this.chunks = [];
+    this.readonlyMap = map;
+    this.colors = this.cellColors();
+    this.build();
+  }
+
   private cellColors(): Float32Array {
     const m = this.readonlyMap, out = new Float32Array(MAP_W * MAP_H * 3), c = new THREE.Color();
     const palette = new Map<number, THREE.Color>();

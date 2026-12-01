@@ -4,8 +4,7 @@
 // 被換掉的程式街屋把實例矩陣縮成 0 藏起來，離開範圍再還原。
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { Town } from '../sim/town.ts';
-import type { RowRef } from './town.ts';
+import type { RowRef, TownView } from './town.ts';
 
 // [舊代碼備查 2026-12-01] 原本 24 間；T1.7 加了近景人物與樹木精模後 1080p 超出預算，降到 16
 const MAX = 16;          // 同時最多幾間精模
@@ -18,15 +17,15 @@ export class NearHouses {
   group = new THREE.Group();
   active = 0;
   private parts: THREE.InstancedMesh[] = [];
-  private rows: RowRef[];
+  private view: TownView;
+  private seenVersion = -1;
   private shown = new Set<RowRef>();
   private local = new THREE.Matrix4().makeScale(SCALE, SCALE, SCALE).setPosition(0, 0, FRONT);
   private m = new THREE.Matrix4();
   private p = new THREE.Vector3();
 
-  constructor(rows: RowRef[], town: Town) {
-    this.rows = rows.filter(r => town.sites[r.site].floors === 2);   // 精模是兩層樓
-  }
+  // T2：街屋會改建，TownView 重建分塊時 rows 會換一批，所以每幀直接讀 view.rows（只有戰後的紅磚街屋在裡面）
+  constructor(view: TownView) { this.view = view; }
 
   // load：載入精模；失敗就維持程式街屋（缺檔不會壞畫面，沿用 V1 models.ts 的原則）。
   async load(url: string): Promise<void> {
@@ -49,10 +48,13 @@ export class NearHouses {
   // update：挑鏡頭目標附近最近的 MAX 間街屋換成精模。只在鏡頭夠近時做（拉遠時全部還原）。
   update(target: THREE.Vector3, camDist: number): void {
     if (!this.parts.length) return;
+    // 分塊重建過：舊的對照已失效（舊的 InstancedMesh 已經拿掉），清空重來，不去還原舊的
+    if (this.seenVersion !== this.view.rowsVersion) { this.shown.clear(); this.seenVersion = this.view.rowsVersion; }
     const want: RowRef[] = [];
     if (camDist < 400) {
       const cand: [number, RowRef][] = [];
-      for (const r of this.rows) {
+      for (const r of this.view.rows) {
+        if (this.floorsOf(r) !== 2) continue;   // 精模是兩層樓
         const d = this.p.setFromMatrixPosition(r.matrix).distanceTo(target);
         if (d < RANGE_M) cand.push([d, r]);
       }
@@ -72,4 +74,7 @@ export class NearHouses {
     this.shown = wantSet;
     this.active = want.length;
   }
+
+  // floorsOf：街屋的層數（rowGeo 的鍵以層數區分，這裡從幾何高度反推會繞遠路，直接看建築狀態）。
+  private floorsOf(r: RowRef): number { return this.view.floorsOf(r.site); }
 }

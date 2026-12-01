@@ -22,7 +22,7 @@ const TREE_HIDE_M = 1800;     // 樹木超過這個距離不畫（遠處由地�
 // 街屋列的三種外牆：紅磚、洗白灰泥、淡黃灰泥；每種牆色一份幾何
 const ROW_WALLS = ['#a24d37', '#ddd5c4', '#d8c79f'];
 
-export interface RowRef { site: number; mesh: THREE.InstancedMesh; index: number; matrix: THREE.Matrix4 }
+export interface RowRef { site: number; mesh: THREE.InstancedMesh; index: number; matrix: THREE.Matrix4; chunk: number }
 
 // siteMatrix：區域座標 → 世界座標。原點放在佔地中心、坐落在佔地最低的那一格上，依正面方向旋轉。
 export function siteMatrix(map: TaipeiMap, s: Site): THREE.Matrix4 {
@@ -67,17 +67,28 @@ function speciesAt(land: number, hMm: number, hv: number): Species {
 // TownView：所有建築、樹木。
 export class TownView {
   group = new THREE.Group();
-  rows: RowRef[] = [];            // 每一間街屋在哪個 InstancedMesh 的第幾個（近景替換用）
+  rows: RowRef[] = [];            // 每一間戰後紅磚街屋在哪個 InstancedMesh 的第幾個（近景替換用）
+  rowsVersion = 0;                // rows 每重建一次就 +1（NearHouses 用來知道舊的對照已失效）
   triangles = 0;                  // 建築總三角面數（效能面板用）
   private sets: ChunkSet[] = [];
+  // T2：每棟建築的目前狀態（樣式年代、層數、是否搭鷹架），由 Worker 的建築快照更新；建築依分塊重建
+  private style: number[]; private floors: number[]; private scaffold: number[];
+  private bySite: number[][] = [];
+  private chunkMeshes: THREE.Object3D[][] = [];
+  private map: TaipeiMap; private town: Town;
+  private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+  private rowGeo = new Map<string, THREE.BufferGeometry>();
 
   constructor(map: TaipeiMap, town: Town) {
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    this.map = map; this.town = town;
+    this.style = town.sites.map(s => (s.era0 === 0 ? 0 : -1));
+    this.floors = town.sites.map(s => s.floors);
+    this.scaffold = town.sites.map(() => 0);
     const tree = new THREE.IcosahedronGeometry(1, 0).scale(1, 1.25, 1).translate(0, 1.6, 0);
     const treeMat = new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true });
 
     // 街屋幾何：每種牆色 × 1、2 層樓各做一份（區域座標，之後用實例矩陣擺到各地塊）
-    const rowGeo = new Map<string, THREE.BufferGeometry>();
+    const rowGeo = this.rowGeo;
     for (let w = 0; w < ROW_WALLS.length; w++) for (const fl of [1, 2]) {
       const g = new GeoBuilder();
       buildHouse(g, { W: CELL_M, D: 3 * CELL_M - 0.2, floors: fl, wall: ROW_WALLS[w], roof: ROOFS[1], kind: 'row', sign: SIGNS[(w + fl) % SIGNS.length] });
@@ -85,7 +96,7 @@ export class TownView {
     }
 
     const nChunks = CHUNKS_X * (MAP_H / CHUNK);
-    const bySite: number[][] = Array.from({ length: nChunks }, () => []);
+    const bySite: number[][] = this.bySite = Array.from({ length: nChunks }, () => []);
     town.sites.forEach((s, k) => { if (s.use !== Use.Field) bySite[((s.y / CHUNK) | 0) * CHUNKS_X + ((s.x / CHUNK) | 0)].push(k); });
     const byTree: number[][] = Array.from({ length: nChunks }, () => []);
     const treeCells: [number, Species][][] = Array.from({ length: nChunks }, () => []);
@@ -102,41 +113,8 @@ export class TownView {
     for (let c = 0; c < nChunks; c++) {
       const cx = c % CHUNKS_X, cy = (c / CHUNKS_X) | 0;
       const center = new THREE.Vector3((cx + 0.5) * CHUNK * CELL_M, 0, (cy + 0.5) * CHUNK * CELL_M);
-      // 一般房子：合併成一個網格
-      const g = new GeoBuilder();
-      const rowsHere = new Map<string, number[]>();
-      for (const k of bySite[c]) {
-        const s = town.sites[k];
-        if (s.row) {
-          const key = `${hash2(s.x, s.y, 9) % ROW_WALLS.length}.${s.floors}`;
-          if (!rowsHere.has(key)) rowsHere.set(key, []);
-          rowsHere.get(key)!.push(k);
-          continue;
-        }
-        g.setTransform(siteMatrix(map, s));
-        buildHouse(g, specOf(s, 0.8));
-      }
-      if (g.pos.length) {
-        const mesh = new THREE.Mesh(g.build(), mat);
-        mesh.castShadow = true; mesh.receiveShadow = true;
-        mesh.matrixAutoUpdate = false;
-        this.triangles += g.pos.length / 9;
-        this.group.add(mesh);
-      }
-      // 街屋列：每種外觀一個 InstancedMesh
-      for (const [key, list] of rowsHere) {
-        const geo = rowGeo.get(key)!;
-        const im = new THREE.InstancedMesh(geo, mat, list.length);
-        list.forEach((k, n) => {
-          const mtx = siteMatrix(map, town.sites[k]);
-          im.setMatrixAt(n, mtx);
-          this.rows.push({ site: k, mesh: im, index: n, matrix: mtx });
-        });
-        im.castShadow = true; im.receiveShadow = true;
-        im.computeBoundingSphere();
-        this.triangles += geo.attributes.position.count / 3 * list.length;
-        this.group.add(im);
-      }
+      this.chunkMeshes.push([]);
+      this.buildChunk(c);
 
       let trees: THREE.InstancedMesh | null = null;
       if (byTree[c].length) {
@@ -156,6 +134,77 @@ export class TownView {
       this.sets.push({ center, trees, cells: treeCells[c], lods: [] });
     }
   }
+
+  // buildChunk：（重新）建立一個分塊的建築。一般房子合併成一個網格；戰後兩層紅磚街屋用 InstancedMesh（近景可換精模）。
+  // 搭鷹架、還沒蓋、拆掉的地塊各自處理。T2 改建時只重建變動的分塊。
+  private buildChunk(c: number): void {
+    // 拿掉舊的：合併網格的幾何是這塊專用的，可以釋放；街屋 InstancedMesh 的幾何是共用的，只釋放實例資料
+    for (const o of this.chunkMeshes[c]) {
+      this.group.remove(o);
+      this.triangles -= o.userData.tris ?? 0;
+      if (o instanceof THREE.InstancedMesh) o.dispose(); else (o as THREE.Mesh).geometry.dispose();
+    }
+    this.chunkMeshes[c] = [];
+    this.rows = this.rows.filter(r => r.chunk !== c);
+    const { map, town } = this;
+    const g = new GeoBuilder();
+    const rowsHere = new Map<string, number[]>();
+    for (const k of this.bySite[c]) {
+      const s = town.sites[k], st = this.style[k];
+      if (st < 0) continue;                            // 還沒蓋或已拆（眷村變公園）
+      if (s.row && st === 0 && !this.scaffold[k]) {
+        const key = `${hash2(s.x, s.y, 9) % ROW_WALLS.length}.${Math.min(2, this.floors[k])}`;
+        if (!rowsHere.has(key)) rowsHere.set(key, []);
+        rowsHere.get(key)!.push(k);
+        continue;
+      }
+      g.setTransform(siteMatrix(map, s));
+      buildHouse(g, { ...specOf(s, 0.8), floors: this.floors[k], era: st, scaffold: !!this.scaffold[k], seed: hash2(s.x, s.y, 71) });
+    }
+    if (g.pos.length) {
+      const mesh = new THREE.Mesh(g.build(), this.mat);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.userData.tris = g.pos.length / 9;
+      this.triangles += mesh.userData.tris;
+      this.group.add(mesh); this.chunkMeshes[c].push(mesh);
+    }
+    for (const [key, list] of rowsHere) {
+      const geo = this.rowGeo.get(key)!;
+      const im = new THREE.InstancedMesh(geo, this.mat, list.length);
+      list.forEach((k, n) => {
+        const mtx = siteMatrix(map, town.sites[k]);
+        im.setMatrixAt(n, mtx);
+        this.rows.push({ site: k, mesh: im, index: n, matrix: mtx, chunk: c });
+      });
+      im.castShadow = true; im.receiveShadow = true;
+      im.computeBoundingSphere();
+      im.userData.tris = geo.attributes.position.count / 3 * list.length;
+      this.triangles += im.userData.tris;
+      this.group.add(im); this.chunkMeshes[c].push(im);
+    }
+    this.rowsVersion++;
+  }
+
+  // applySites：收到 Worker 的建築快照（每棟 3 個整數：樣式、層數、搭鷹架），只重建有變動的分塊。回傳重建了幾塊。
+  applySites(a: Int16Array): number {
+    const dirty = new Set<number>();
+    for (let k = 0; k < this.style.length; k++) {
+      const st = a[k * 3], fl = a[k * 3 + 1], sc = a[k * 3 + 2];
+      if (st === this.style[k] && fl === this.floors[k] && sc === this.scaffold[k]) continue;
+      this.style[k] = st; this.floors[k] = fl; this.scaffold[k] = sc;
+      const s = this.town.sites[k];
+      if (s.use !== Use.Field) dirty.add(((s.y / CHUNK) | 0) * CHUNKS_X + ((s.x / CHUNK) | 0));
+    }
+    for (const c of dirty) this.buildChunk(c);
+    return dirty.size;
+  }
+
+  // floorsOf：某棟建築目前的層數。
+  floorsOf(k: number): number { return this.floors[k]; }
+
+  // isBuilt：某棟建築目前有沒有蓋好（攤車、居民站位用）。
+  isBuilt(k: number): boolean { return this.style[k] >= 0; }
 
   // update：依鏡頭距離決定遠處的樹要不要畫（建築一律畫，遠處的城市輪廓靠它們）。
   update(camera: THREE.Camera): void {

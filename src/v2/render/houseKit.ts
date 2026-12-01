@@ -94,10 +94,18 @@ function windowsSide(g: GeoBuilder, W: number, D: number, y: number, n: number):
   }
 }
 
-export interface HouseSpec { W: number; D: number; floors: number; wall: string; roof: string; kind: 'house' | 'shop' | 'workshop' | 'school' | 'row'; sign: string }
+export interface HouseSpec {
+  W: number; D: number; floors: number; wall: string; roof: string; kind: 'house' | 'shop' | 'workshop' | 'school' | 'row'; sign: string;
+  era?: number;        // 樣式年代（T2）：0 戰後（預設）、1 起飛、2 繁華、3 捷運、4 現在
+  scaffold?: boolean;  // 搭鷹架改建中
+  seed?: number;       // 雜湊種子（決定招牌、冷氣機位置等小變化）
+}
 
 // buildHouse：依拼法把一棟房子加進 g（區域座標）。
 export function buildHouse(g: GeoBuilder, s: HouseSpec): void {
+  // T2：改建中畫鷹架；戰後以外的年代改用 buildModern（住家、店家、街屋）
+  if (s.scaffold) { buildScaffold(g, s); return; }
+  if ((s.era ?? 0) > 0 && (s.kind === 'house' || s.kind === 'shop' || s.kind === 'row')) { buildModern(g, s); return; }
   const { W, D, floors } = s, H = floors * FLOOR;
   if (s.kind === 'row') { buildRow(g, s); return; }
   g.box(0, -0.6, 0, W, 1.0, D, STONE);                                  // 地基（往地下埋一點，斜坡上不會懸空）
@@ -172,4 +180,82 @@ function buildRow(g: GeoBuilder, s: HouseSpec): void {
   g.box(0, top + 1.3, D / 2 - 0.15, W + 0.15, 0.18, 0.45, FRAME);
   g.box(0, top, -0.2, W - 0.1, 0.2, D - 0.6, '#77706a');                  // 平頂
   g.box(0, 0.2 + FLOOR - 0.95, D / 2 + 0.05, W - 0.9, 0.55, 0.1, s.sign);
+}
+
+// ===== T2 年代樣式 =====
+// 起飛（1960–79）洗石子透天、繁華（1980–95）磁磚公寓、捷運與現在（1996–）新大樓。
+// 素材規格書第六節的五種街屋風格；零件仍是方塊，靠比例、顏色、鐵窗、冷氣機、頂樓加蓋、招牌做出年代感。
+const ERA_WALLS = [
+  [],
+  ['#b9b3a6', '#c8c1b1', '#a9a497'],                 // 起飛：洗石子（灰、米灰）
+  ['#9a5a45', '#c9b9a0', '#8a8d93', '#b07a5c'],      // 繁華：二丁掛磁磚（磚紅、米色、灰）
+  ['#d6d2ca', '#b9c0c6', '#cbbfa9'],                 // 捷運：石材、淺灰
+  ['#e2e0db', '#8fa8b8', '#c9cfd3'],                 // 現在：淺色石材、藍灰玻璃
+];
+
+// buildModern：起飛以後的房子。一樓（住家門／店面鐵捲門／街屋騎樓）＋ 每層窗、鐵窗、陽台 ＋ 屋頂（加蓋、水塔）。
+function buildModern(g: GeoBuilder, s: HouseSpec): void {
+  const era = s.era!, h = s.seed ?? 0, pal = ERA_WALLS[era], wall = pal[h % pal.length];
+  const W = s.W, D = s.D, F = Math.max(1, s.floors), H = F * FLOOR, row = s.kind === 'row', ARC = row ? 2.5 : 0;
+  g.box(0, -0.6, 0, W, 0.8, D, STONE);
+  // 一樓：街屋保留騎樓（台北的騎樓延續到現在）；其他房子一樓整面
+  if (row) {
+    g.box(0, 0.2, -ARC / 2, W - 0.1, FLOOR, D - ARC, wall);
+    for (const sx of [-1, 1]) g.box(sx * (W / 2 - 0.3), 0.2, D / 2 - 0.3, 0.5, FLOOR, 0.5, wall);
+    g.box(0, 0.2, D / 2 - ARC - 0.05, W - 1.0, 2.6, 0.12, era >= 2 ? '#8e9296' : '#6f5238');   // 店面：木門板 → 鐵捲門
+    if (F > 1) g.box(0, 0.2 + FLOOR, 0, W - 0.1, H - FLOOR, D, wall);
+  } else {
+    g.box(0, 0.2, 0, W - 0.3, H, D - 0.3, wall);
+    if (s.kind === 'shop') g.box(0, 0.2, D / 2 - 0.1, W - 1.0, 2.7, 0.2, era >= 2 ? '#8e9296' : '#7a5636');
+    else g.box(0, 0.2, D / 2 - 0.1, 1.1, 2.2, 0.22, era >= 3 ? '#3a4a55' : DOOR);
+  }
+  const front = row ? D / 2 : (D - 0.3) / 2;
+  // 樓層：每層 2 扇窗（新大樓改成整條玻璃帶）；起飛、繁華加鐵窗（窗外一格格的鐵條），每層隨機一台冷氣機
+  for (let f = 1; f < F; f++) {
+    const y = 0.2 + f * FLOOR;
+    if (era >= 3) {
+      g.box(0, y + 0.9, front + 0.02, W - 0.8, 1.6, 0.08, era === 4 ? '#5f7f94' : GLASS);
+      g.box(0, y + 0.05, front + 0.05, W - 0.2, 0.25, 0.15, FRAME);
+    } else {
+      const n = W >= 6 ? 2 : 1;
+      for (let k = 0; k < n; k++) {
+        const x = n === 1 ? 0 : (k ? 1 : -1) * W / 4;
+        g.box(x, y + 1.0, front + 0.02, 1.2, 1.3, 0.08, GLASS);
+        // 鐵窗：外框 + 3 根直條（起飛是花樣鐵窗，繁華是白色不鏽鋼）
+        const bar = era === 1 ? '#3b3b3b' : '#d8d8d4';
+        g.box(x, y + 0.95, front + 0.25, 1.4, 0.06, 0.4, bar);
+        g.box(x, y + 2.35, front + 0.25, 1.4, 0.06, 0.4, bar);
+        for (const bx of [-0.5, 0, 0.5]) g.box(x + bx, y + 0.95, front + 0.42, 0.04, 1.4, 0.04, bar);
+      }
+      if ((h >> f) % 3 === 0) g.box(W / 2 - 0.7, y + 0.6, front + 0.35, 0.8, 0.55, 0.5, '#e4e4e0');   // 冷氣室外機
+    }
+  }
+  // 招牌：店家與街屋掛直立招牌（繁華以後），起飛是橫招牌
+  if (s.kind === 'shop' || row) {
+    if (era >= 2) g.box(W / 2 - 0.2, FLOOR * 0.9, front + 0.7, 0.15, Math.min(H - 1.5, FLOOR * 2.2), 1.0, s.sign);
+    else g.box(0, FLOOR - 0.6, front + 0.06, W - 0.9, 0.55, 0.1, s.sign);
+  }
+  // 屋頂：女兒牆；繁華以後加水塔，繁華與捷運有些人家頂樓加蓋（鐵皮屋）
+  const top = 0.2 + H;
+  for (const [x, z, sx, sz] of [[0, D / 2 - 0.2, W, 0.2], [0, -D / 2 + 0.2, W, 0.2], [W / 2 - 0.15, 0, 0.2, D], [-W / 2 + 0.15, 0, 0.2, D]]) g.box(x, top, z, sx, 0.9, sz, wall);
+  if (era >= 2) g.box(-W / 4, top, -D / 4, 1.1, 1.3, 1.1, '#9aa3a6');
+  if ((era === 2 || era === 3) && h % 3 === 0) {
+    g.box(0, top, -D / 6, W - 0.6, 2.6, D * 0.55, '#a7b7bf');
+    g.shed(0, top + 2.6, -D / 6, W - 0.4, 0, 0.5, D * 0.55 + 0.4, '#8b9aa3');
+  }
+}
+
+// buildScaffold：改建中的鷹架：竹（戰後、起飛）或鐵管鷹架的格子，外面罩一層綠色防塵網（只罩正面與兩側）。
+function buildScaffold(g: GeoBuilder, s: HouseSpec): void {
+  const W = s.W, D = s.D, F = Math.max(1, s.floors), H = F * FLOOR + 1;
+  const pole = (s.era ?? 0) <= 1 ? '#a8925f' : '#8d8f91';
+  g.box(0, -0.6, 0, W, 0.8, D, STONE);
+  g.box(0, 0.2, 0, W - 1.2, H * 0.6, D - 1.2, '#9a948a');                 // 拆到一半的舊房子
+  for (const x of [-W / 2, 0, W / 2]) for (const z of [-D / 2, D / 2]) g.box(x, 0.2, z, 0.12, H, 0.12, pole);
+  for (let y = 2; y < H; y += 2) {
+    g.box(0, y, D / 2, W, 0.08, 0.08, pole); g.box(0, y, -D / 2, W, 0.08, 0.08, pole);
+    g.box(W / 2, y, 0, 0.08, 0.08, D, pole); g.box(-W / 2, y, 0, 0.08, 0.08, D, pole);
+  }
+  g.box(0, 0.6, D / 2 + 0.1, W + 0.1, H - 0.8, 0.05, '#3f6b4a');
+  g.box(W / 2 + 0.1, 0.6, 0, 0.05, H - 0.8, D * 0.7, '#3f6b4a');
 }

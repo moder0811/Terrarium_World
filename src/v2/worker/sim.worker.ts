@@ -1,5 +1,7 @@
 // V2 模擬 Worker：在背景執行緒跑 600 名居民，畫面卡頓不影響模擬，模擬很忙時畫面也不掉格（沿用 V1 的架構）。
-import { createWorld, deserialize, makeSnapshot, runTicks, serialize, type World } from '../sim/world.ts';
+import { ERAS, eraOfYear, yearOf } from '../sim/city.ts';
+import { TICKS_PER_DAY, TICKS_PER_YEAR, START_YEAR } from '../sim/consts.ts';
+import { createWorld, deserialize, makeSnapshot, runTicks, serialize, siteSnapshot, type World } from '../sim/world.ts';
 import type { ToMain, ToWorker } from './protocol.ts';
 
 // Worker 的全域物件型別。tsconfig 用的是 DOM 型別，這裡只宣告會用到的兩個成員。
@@ -13,22 +15,33 @@ let ticksPerSec = 0;
 let owed = 0;                 // 累積欠下、還沒跑的 tick（小數），低速時也能平均推進
 let last = performance.now();
 let stepMs = 0;               // 每個 tick 的平均耗時（毫秒），效能面板顯示用
+let sentVer = -1;             // 上次送給畫面的建築狀態版本
 
 // send：送一張快照給主執行緒，型別陣列的記憶體直接轉交（transfer），不用複製。
 function send(): void {
   if (!world) return;
   const s = makeSnapshot(world);
-  ctx.postMessage({ type: 'snapshot', tick: s.tick, people: s.people, stepMs, ticksPerSec }, [s.people.buffer]);
+  const sites = world.siteVer !== sentVer ? siteSnapshot(world) : null;
+  sentVer = world.siteVer;
+  ctx.postMessage({ type: 'snapshot', tick: s.tick, people: s.people, stepMs, ticksPerSec, sites }, sites ? [s.people.buffer, sites.buffer] : [s.people.buffer]);
 }
 
 ctx.onmessage = (e) => {
   const msg = e.data;
   switch (msg.type) {
-    case 'init': world = createWorld(msg.seed); owed = 0; send(); break;
+    case 'init': world = createWorld(msg.seed); owed = 0; sentVer = -1; send(); break;
     case 'speed': ticksPerSec = msg.ticksPerSec; break;
+    case 'jumpEra': {
+      // 開發者模式：一路推進到下一個年代的第一天（照樣逐 tick 跑，確定性不變；約 15 年要幾秒）
+      if (!world) break;
+      const next = ERAS[Math.min(ERAS.length - 1, eraOfYear(yearOf(world.tick)) + 1)].from;
+      const target = Math.max(world.tick, (next - START_YEAR) * TICKS_PER_YEAR + TICKS_PER_DAY / 2);
+      runTicks(world, target - world.tick); send();
+      break;
+    }
     case 'save': if (world) ctx.postMessage({ type: 'saved', data: serialize(world), tick: world.tick }); break;
     case 'load':
-      try { world = deserialize(msg.data); owed = 0; send(); }
+      try { world = deserialize(msg.data); owed = 0; sentVer = -1; send(); }
       catch (err) { ctx.postMessage({ type: 'error', text: (err as Error).message }); }
       break;
   }

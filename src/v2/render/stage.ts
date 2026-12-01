@@ -12,6 +12,10 @@ import { VerticalTiltShiftShader } from 'three/examples/jsm/shaders/VerticalTilt
 import { CELL_M, MAP_H, MAP_W, TICKS_PER_DAY } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import type { Town } from '../sim/town.ts';
+import type { RoadGraph } from '../sim/roads.ts';
+import { eraOfYear } from '../sim/city.ts';
+import { eraTerrain, eraTerrainKey } from '../sim/mapgen.ts';
+import { Traffic } from './traffic.ts';
 import { NearHouses } from './nearHouses.ts';
 import { People } from './people.ts';
 import { Props } from './props.ts';
@@ -67,7 +71,14 @@ export class Stage {
   private hTilt: ShaderPass;
   private vTilt: ShaderPass;
 
-  constructor(host: HTMLElement, map: TaipeiMap, town: Town, population: number) {
+  traffic: Traffic;
+  raining = false;                 // 環狀選單的「天氣」：下雨時光線變暗、天空變灰、畫雨絲
+  follow = -1;                     // 跟拍中的居民編號，−1 表示沒有跟拍
+  private rain: THREE.LineSegments;
+  era = -1;                        // 目前畫面套用的年代
+  private terrainKey = 0;          // 目前地形是哪個年代版本（mapgen.ts 的 eraTerrainKey）
+
+  constructor(host: HTMLElement, map: TaipeiMap, town: Town, graph: RoadGraph, population: number) {
     this.map = map;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true;
@@ -93,10 +104,21 @@ export class Stage {
     this.scene.add(this.sun, this.sun.target, this.hemi);
     this.terrain = new Terrain(map);
     this.town = new TownView(map, town);
-    this.near = new NearHouses(this.town.rows, town);
+    this.near = new NearHouses(this.town);
     this.props = new Props(map, town);
     this.people = new People(map, town, population);
-    this.scene.add(this.terrain.group, this.town.group, this.near.group, this.props.group, this.people.group, this.room.group);
+    this.traffic = new Traffic(map, graph);
+    // 雨絲：鏡頭目標周圍 240 公尺見方內 2,500 條短線，每幀往下掉，掉到底再從上面出現
+    const rp = new Float32Array(2500 * 6);
+    for (let i = 0; i < 2500; i++) {
+      const x = (Math.random() - 0.5) * 240, y = Math.random() * 120, z = (Math.random() - 0.5) * 240;
+      rp.set([x, y, z, x + 0.3, y - 2.2, z], i * 6);
+    }
+    const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.BufferAttribute(rp, 3));
+    this.rain = new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: '#c8d4e0', transparent: true, opacity: 0.45 }));
+    this.rain.frustumCulled = false; this.rain.visible = false;
+    this.scene.add(this.rain);
+    this.scene.add(this.traffic.group, this.terrain.group, this.town.group, this.near.group, this.props.group, this.people.group, this.room.group);
 
     // 後製：一般繪製 → 水平移軸模糊 → 垂直移軸模糊 → 色調輸出。模糊強度是 0 時整條後製都跳過，直接畫（省 2–3 ms）
     this.composer = new EffectComposer(this.renderer);
@@ -177,10 +199,12 @@ export class Stage {
     const elev = Math.sin(ang);                                 // 太陽高度：−1..1
     const day = THREE.MathUtils.smoothstep(elev, -0.12, 0.25);  // 0 = 夜，1 = 白天，日出日落時平滑過渡
     const dusk = Math.max(0, 1 - Math.abs(elev) / 0.3) * (elev > -0.15 ? 1 : 0);   // 晨昏的橘色
-    this.sun.intensity = 2.8 * day;
+    const wet = this.raining ? 0.4 : 1;   // 下雨：陽光剩四成
+    this.sun.intensity = 2.8 * day * wet;
     this.sun.color.setRGB(1, 0.92 - dusk * 0.25, 0.85 - dusk * 0.4);
     this.hemi.intensity = 0.45 + 0.55 * day;   // 夜裡留一點月光天光，城市輪廓還看得出來（T2 再加路燈與窗光）
     this.sky.setRGB(0.07 + 0.66 * day + dusk * 0.2, 0.09 + 0.7 * day + dusk * 0.06, 0.16 + 0.68 * day);
+    if (this.raining) this.sky.lerp(new THREE.Color(0.42, 0.45, 0.48).multiplyScalar(0.3 + 0.7 * day), 0.7);   // 雨天的灰天空
     // 太陽跟著鏡頭目標走：陰影只畫鏡頭附近（SPEC 第 12.5 節），範圍外的東西不用進陰影貼圖
     const tg = this.controls.target, sunDir = new THREE.Vector3(Math.cos(ang) * 0.8, Math.max(0.15, elev), -0.45).normalize();
     this.sun.position.copy(tg).addScaledVector(sunDir, 1200);
@@ -227,6 +251,38 @@ export class Stage {
   }
 
   // render：每幀呼叫。people 的內插在 main 裡先做好。
+  // setYear：套用某一年的年代外觀：車流與衣服換代、捷運高架出現、地形在 1970／1991／1994 重建。
+  setYear(year: number): void {
+    const era = eraOfYear(year);
+    this.traffic.setEra(era, year);
+    if (era !== this.era) { this.era = era; this.people.era = era; }
+    const key = eraTerrainKey(year);
+    if (key !== this.terrainKey) { this.terrainKey = key; this.terrain.rebuild(eraTerrain(this.map, year)); }
+  }
+
+  // tickFx：每幀推進純畫面的動態（車流、捷運）。dt 是秒，flow 是速度倍率。
+  tickFx(dt: number, flow: number): void {
+    this.traffic.update(dt, flow, this.distance() < 1400);
+    this.rain.visible = this.raining && this.distance() < 800;
+    if (this.rain.visible) {
+      // 雨絲跟著鏡頭目標走；每條往下掉，掉出底部就繞回頂部（取餘數）
+      this.rain.position.set(this.controls.target.x, this.controls.target.y, this.controls.target.z);
+      const a = this.rain.geometry.attributes.position as THREE.BufferAttribute, arr = a.array as Float32Array;
+      const fall = 60 * dt * Math.max(0.3, Math.min(2, flow));
+      for (let i = 0; i < arr.length; i += 6) {
+        let y = arr[i + 1] - fall; if (y < 0) y += 120;
+        arr[i + 1] = y; arr[i + 4] = y - 2.2;
+      }
+      a.needsUpdate = true;
+    }
+    // 跟拍：鏡頭目標慢慢追上那個人，鏡頭跟著平移（保持原本的角度與距離）
+    const ps = this.follow >= 0 ? this.people.poseOf(this.follow) : null;
+    if (ps) {
+      const tg = this.controls.target, dx = (ps.x - tg.x) * 0.12, dz = (ps.z - tg.z) * 0.12;
+      tg.x += dx; tg.z += dz; this.camera.position.x += dx; this.camera.position.z += dz;
+    }
+  }
+
   render(): void {
     this.controls.update();
     this.clampTarget();

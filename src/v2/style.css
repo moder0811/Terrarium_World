@@ -1,5 +1,7 @@
 /* V2 暫用樣式。T2 起換成新聞台風格，每個年代一套（SPEC 第 10.1 節）。 */
-:root { --ink: #f4efe6; --bg: rgba(20, 18, 16, 0.72); --accent: #e0a84f; }
+:root { --ink: #f4efe6; --bg: rgba(20, 18, 16, 0.72); --accent: #e0a84f;
+  /* 環狀選單（V1 wheel.ts）用到的變數 */
+  --r: 120px; --panel: rgba(20, 18, 16, 0.82); --line: #6b5a44; --brass: #e0b867; --muted: #b9ad99; --font: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: var(--ink); font: 14px/1.4 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
 #stage { position: fixed; inset: 0; }
@@ -15,3 +17,14 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color:
 .toast.on { opacity: 1; }
 .hint { position: fixed; right: 12px; bottom: 12px; padding: 4px 10px; background: var(--bg); border-radius: 6px; font-size: 12px; opacity: 0.85; }
 @media (max-width: 640px) { .speeds { margin-left: 0; } .hint { display: none; } }
+/* 環狀選單（樣式沿用 V1 src/style.css） */
+.wheel-btn { position: fixed; right: 16px; bottom: 44px; width: 56px; height: 56px; border-radius: 50%; font-size: 26px; padding: 0;
+  background: var(--panel); border: 1px solid var(--brass); color: var(--brass); cursor: pointer; }
+.wheel { position: fixed; width: calc(var(--r) * 2); height: calc(var(--r) * 2); transform: translate(-50%, -50%); z-index: 30; touch-action: none; }
+.wheel svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 6px 18px rgba(0,0,0,0.5)); }
+.wheel .sector { fill: rgba(28, 22, 17, 0.9); stroke: var(--line); stroke-width: 0.6; cursor: pointer; transition: fill 0.12s; }
+.wheel .sector.on { fill: rgba(224, 184, 103, 0.85); }
+.wheel text { text-anchor: middle; pointer-events: none; fill: var(--ink); font-family: var(--font); }
+.wheel .icon { font-size: 15px; }
+.wheel .label { font-size: 9px; fill: var(--muted); }
+.wheel .center { font-size: 10px; fill: var(--brass); }

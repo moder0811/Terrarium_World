@@ -32,7 +32,38 @@ for (let seed = 1; seed <= runs; seed++) {
   totalMs += ms; totalTicks += ticks;
   console.log(`seed ${seed}：深夜在家睡 ${nights.join('/')}%｜10 點在上班 ${mornings.join('/')}%｜${(ms / ticks).toFixed(4)} ms/tick｜hash ${hashWorld(w)}`);
 }
+if (totalTicks) {
 const msPerTick = totalMs / totalTicks;
 const tps2048 = 2048 * 1.2;   // 最高速 2048×，1× = 每秒 1.2 tick
 console.log(`平均 ${msPerTick.toFixed(4)} ms/tick；2048× 每秒 ${tps2048} tick，約占單核 ${(msPerTick * tps2048 / 10).toFixed(1)}%（V1 門檻 50%）`);
 console.log(`最差的一晚：${(worstNight * 100).toFixed(1)}% 在家睡覺；尋路 ${pathStats.calls} 次、快取命中 ${pathStats.cacheHits} 次、失敗 ${pathStats.fails} 次`);
+}
+
+// ===== T2：1945 一路跑到 2026（SPEC 第 15 節 T2 驗收「1945 快轉到 2026 不卡住」）=====
+// 執行：npm run batch:v2 -- 0 0 era（前兩個參數設 0 跳過上面的作息統計）
+if (argv[4] === 'era') {
+  const { ERAS, eraOfYear, yearOf } = await import('../src/v2/sim/city.ts');
+  const { TICKS_PER_YEAR: TPY } = await import('../src/v2/sim/consts.ts');
+  const w = createWorld(1);
+  const t0 = performance.now();
+  let lastEra = -1, maxRenov = 0;
+  const end = (2026 - 1945 + 1) * TPY;
+  while (w.tick < end) {
+    step(w);
+    if (w.tick % TICKS_PER_DAY === 0) {
+      maxRenov = Math.max(maxRenov, w.renov.filter(Boolean).length);
+      const era = eraOfYear(yearOf(w.tick));
+      if (era !== lastEra || w.tick >= end) {
+        lastEra = era;
+        const built = w.style.filter(s => s >= 0).length, gone = w.style.filter(s => s === -2).length;
+        const home = w.people.filter(p => w.style[p.home] < 0).length;
+        console.log(`${w.tick >= end ? '跑完' : yearOf(w.tick) + ' 進入' + ERAS[era].name}：已蓋 ${built}、拆除 ${gone}、最高 ${Math.max(...w.floors)} 層、住在拆掉房子的人 ${home}｜累計 ${((performance.now() - t0) / 1000).toFixed(1)} 秒`);
+      }
+    }
+  }
+  const sec = (performance.now() - t0) / 1000, ticks = w.tick;
+  const hist = [0, 1, 2, 3, 4].map(k => w.style.filter(s => s === k).length);
+  console.log(`2026 年底：樣式分布 戰後/起飛/繁華/捷運/現在 = ${hist.join('/')}；同時搭鷹架最多 ${maxRenov} 間`);
+  console.log(`81 年共 ${ticks} tick，模擬耗時 ${sec.toFixed(1)} 秒（${(sec * 1000 / ticks).toFixed(4)} ms/tick）；2048× 實際播放約 ${(ticks / (2048 * 1.2) / 60).toFixed(1)} 分鐘，模擬占單核 ${(sec * 1000 / ticks * 2048 * 1.2 / 10).toFixed(1)}%`);
+  console.log(`hash ${hashWorld(w)}`);
+}

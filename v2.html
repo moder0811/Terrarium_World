@@ -21,7 +21,11 @@
   <pre id="perf" class="perf" hidden></pre>
   <div id="toast" class="toast" role="status"></div>
 
-  <div class="hint">拖曳平移、右鍵拖曳旋轉、滾輪縮放；方向鍵也能平移。</div>
+  <!-- 環狀選單（沿用 V1 src/ui/wheel.ts）：按住 Tab 或 Q，或點右下角圓鈕 -->
+  <button id="wheelBtn" class="wheel-btn" type="button" aria-label="開啟選單（按住 Tab 或 Q）">◎</button>
+  <div id="wheel" class="wheel" hidden></div>
+
+  <div class="hint">拖曳平移、右鍵拖曳旋轉、滾輪縮放；按住 Tab 或 Q 開選單。</div>
 
   <script type="module" src="./src/v2/main.ts"></script>
 </body>

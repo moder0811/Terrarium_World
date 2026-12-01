@@ -8,6 +8,7 @@ import { DISTRICTS } from './layout.ts';
 import { generateMap, type TaipeiMap } from './mapgen.ts';
 import { buildGraph, RouteCache, type RoadGraph } from './roads.ts';
 import { buildTown, siteCenter, Use, type Town } from './town.ts';
+import { cityDay, cityInit } from './city.ts';
 
 // 居民行動（as const 物件代替 enum）
 export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4 } as const;
@@ -36,6 +37,13 @@ export interface World {
   version: number; seed: number; tick: number;
   rng: Rng;
   people: Person[];
+  // 年代與改建（T2，city.ts）：每棟建築（town.sites 編號）的樣式年代、層數、改建完工 tick
+  era: number;
+  style: number[];        // −1 還沒蓋、−2 拆掉（眷村變公園）、0..4 是哪個年代的樣式
+  floors: number[];
+  renov: number[];        // 搭鷹架中：完工的 tick；0 表示沒有在改建
+  parkDone: boolean;      // 眷村是否已經拆成公園
+  siteVer: number;        // 建築狀態每改一次就 +1，Worker 用它判斷要不要把建築狀態送給畫面
 }
 
 // 靜態資料：地圖、路網、建築、路線快取。每個執行緒只建一次（約 0.3 秒）。
@@ -72,13 +80,14 @@ export function createWorld(seed: number): World {
   const st = getStatic();
   const rng: Rng = { s: seed };
   const sites = st.town.sites;
-  const shops = sites.map((_, i) => i).filter(i => sites[i].use === Use.Shop);
-  const jobs = sites.map((_, i) => i).filter(i => sites[i].use === Use.Shop || sites[i].use === Use.Workshop || sites[i].use === Use.Field);
+  // 開局只用 1945 年就有的建築（era0 = 0）；之後年代才蓋的地塊不當住家、工作地點或常去的店
+  const shops = sites.map((_, i) => i).filter(i => sites[i].use === Use.Shop && sites[i].era0 === 0);
+  const jobs = sites.map((_, i) => i).filter(i => (sites[i].use === Use.Shop || sites[i].use === Use.Workshop || sites[i].use === Use.Field) && sites[i].era0 === 0);
   const people: Person[] = [];
   let left = POP;
   DISTRICTS.forEach((ds, d) => {
     // 這區的住家，用亂數洗牌（Fisher–Yates）決定哪幾戶有人住
-    const homes = sites.map((_, i) => i).filter(i => sites[i].district === d && sites[i].use === Use.House);
+    const homes = sites.map((_, i) => i).filter(i => sites[i].district === d && sites[i].use === Use.House && sites[i].era0 === 0);
     // 這區一間住家都沒有（地形改了蓋不下）：名額留給下一區，最後一區吃下剩餘名額
     if (!homes.length) return;
     const quota = d === DISTRICTS.length - 1 ? left : Math.min(left, Math.round(POP * ds.homeShare / 100));
@@ -110,7 +119,7 @@ export function createWorld(seed: number): World {
       }
     }
   });
-  const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people };
+  const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people, era: 0, ...cityInit(st), parkDone: false, siteVer: 0 };
   for (const p of people) p.until = START_TICK + ((p.wake - START_TICK + TICKS_PER_DAY) % TICKS_PER_DAY);
   return w;
 }
@@ -201,6 +210,7 @@ function decide(st: Static, w: World, p: Person): void {
 export function step(w: World): void {
   const st = getStatic();
   w.tick++;
+  if (w.tick % TICKS_PER_DAY === 0) cityDay(st, w);   // 每天開頭結算年代與改建（city.ts）
   for (const p of w.people) {
     // 需求：每 tick 餓一點；睡著時體力回升，醒著時下降；吃飯時飢餓快速下降
     p.hunger = Math.min(1000, p.hunger + 1);
@@ -229,7 +239,8 @@ export function deserialize(text: string): World {
 export function hashWorld(w: World): string {
   let x = 0x811c9dc5;
   const mix = (v: number) => { x ^= v | 0; x = Math.imul(x, 0x01000193); };
-  mix(w.tick); mix(w.rng.s);
+  mix(w.tick); mix(w.rng.s); mix(w.era); mix(w.siteVer);
+  for (let i = 0; i < w.style.length; i++) { mix(w.style[i]); mix(w.floors[i]); mix(w.renov[i]); }
   for (const p of w.people) { mix(p.x); mix(p.y); mix(p.act); mix(p.at); mix(p.from); mix(p.ri); mix(p.until); mix(p.energy); mix(p.hunger); }
   return (x >>> 0).toString(16).padStart(8, '0');
 }
@@ -241,6 +252,7 @@ export const SNAP_STRIDE = 6;   // 快照裡每位居民佔幾個整數：x、y�
 
 // makeSnapshot：把畫面需要的資料打包成一個型別陣列，傳給主執行緒時可以「轉交」不用複製。
 export function makeSnapshot(w: World): { tick: number; people: Int32Array } {
+  // 建築狀態另外由 siteSnapshot 送（有變才送），這裡只打包居民
   const sites = getStatic().town.sites;
   const a = new Int32Array(w.people.length * SNAP_STRIDE);
   w.people.forEach((p, k) => {
@@ -251,4 +263,11 @@ export function makeSnapshot(w: World): { tick: number; people: Int32Array } {
     a[o + 4] = p.at; a[o + 5] = p.role;
   });
   return { tick: w.tick, people: a };
+}
+
+// siteSnapshot：建築狀態打包成型別陣列（每棟 3 個整數：樣式、層數、是否在搭鷹架），建築一有變動 Worker 就送一次。
+export function siteSnapshot(w: World): Int16Array {
+  const a = new Int16Array(w.style.length * 3);
+  for (let i = 0; i < w.style.length; i++) { a[i * 3] = w.style[i]; a[i * 3 + 1] = w.floors[i]; a[i * 3 + 2] = w.renov[i] ? 1 : 0; }
+  return a;
 }

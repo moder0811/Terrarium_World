@@ -20,6 +20,7 @@ export interface Site {
   door: number;           // 門口接到的道路中心線格子
   face: Face;             // 正面朝哪個方向（畫面用：門、騎樓、招牌都在正面）
   row: boolean;           // 是不是街屋列裡的一間（1 × 3 格、左右緊貼）
+  era0: number;           // 第幾個年代才蓋（0 = 1945 開局就有；1–4 是聚落往外長的地塊，T2）
 }
 
 // 方位：S 朝南（格子 y 增加的方向）、N 朝北、E 朝東（x 增加）、W 朝西
@@ -54,6 +55,7 @@ export function findDoor(map: TaipeiMap, g: RoadGraph, cx: number, cy: number, r
 export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
   const sites: Site[] = [];
   const taken = new Uint8Array(CELLS);
+  const growth: Site[] = [];   // 之後年代才蓋的地塊
 
   const isRoad = (x: number, y: number) => x >= 0 && x < MAP_W && y >= 0 && y < MAP_H && map.land[y * MAP_W + x] === Land.Road;
   DISTRICTS.forEach((ds, d) => {
@@ -95,7 +97,7 @@ export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
         face = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? Face.E : Face.W) : (dy > 0 ? Face.S : Face.N);
       }
       const [f0, f1] = ds.floors;
-      cand.push({ x: lx, y: ly, w: W, d: D, floors: f0 + hash2(lx, ly, TOWN_SEED + 1) % (f1 - f0 + 1), use: Use.House, district: d, door, face, row: !!ds.row });
+      cand.push({ x: lx, y: ly, w: W, d: D, floors: f0 + hash2(lx, ly, TOWN_SEED + 1) % (f1 - f0 + 1), use: Use.House, district: d, door, face, row: !!ds.row, era0: 0 });
     }
     // 聚落（SPEC 第 3.5 節）：離聚落中心近的地塊先蓋，最多 cap 棟，房子會集中成一團，外圍留給田和空地。
     // [舊代碼備查 2026-12-01] 原本每個合格地塊都直接蓋（sites.push），大安一區就上千棟；V2.2 改成微縮世界，房子要少而集中。
@@ -106,6 +108,15 @@ export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
       sites.push(s);
       for (let y = s.y; y < s.y + s.d; y++) for (let x = s.x; x < s.x + s.w; x++) { const i = y * MAP_W + x; taken[i] = 1; map.land[i] = Land.Building; }
     }
+    // 往外長的地塊（T2，SPEC 第 3.5 節）：排在 cap 之後的候選地塊，每個年代多開放約 cap 的 25%，
+    // 到「現在」最多長到 2 倍。先收在 growth，田地之後才接到 sites 尾端，開局那些建築的編號不會變。
+    const per = Math.max(1, Math.ceil(ds.cap * 0.25));
+    cand.slice(ds.cap, ds.cap * 2).forEach((s, k) => {
+      s.era0 = 1 + Math.min(3, Math.floor(k / per));
+      const hv = hash2(s.x, s.y, TOWN_SEED + 2) % 100;
+      s.use = hv < 20 ? Use.Shop : Use.House;
+      growth.push(s);
+    });
     // 用途：離城區中心最近的一棟是學校；臨主幹道的每 6 棟有 1 棟店家；其餘每 15 棟有 1 間工坊
     const mine = sites.slice(before);
     if (!mine.length) return;
@@ -148,9 +159,9 @@ export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
       const cx = ds.poly.reduce((s, p) => s + p[0], 0) / ds.poly.length, cy = ds.poly.reduce((s, p) => s + p[1], 0) / ds.poly.length;
       const dd = (x - cx) * (x - cx) + (y - cy) * (y - cy); if (dd < best) { best = dd; dn = d; }
     });
-    sites.push({ x, y, w: 1, d: 1, floors: 0, use: Use.Field, district: dn, door, face: Face.S, row: false });
+    sites.push({ x, y, w: 1, d: 1, floors: 0, use: Use.Field, district: dn, door, face: Face.S, row: false, era0: 0 });
   }
-  return { sites };
+  return { sites: sites.concat(growth) };
 }
 
 // siteCenter：建築中心所在的格子（居民在家、上班時站的位置）。

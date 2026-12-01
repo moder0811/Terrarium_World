@@ -37,11 +37,29 @@ function personGeometry(): THREE.BufferGeometry {
   return mergeGeometries([body.toNonIndexed(), head.toNonIndexed()])!;
 }
 
+// 時代服裝（T2，SPEC 第 12.2 節）：先用上衣（cotton 材質）與褲子（twill 材質）換色區分年代，新服裝模型留到 T7。
+// 戰後白汗衫深色褲 → 起飛卡其 → 繁華鮮豔與牛仔褲 → 捷運黑白灰 → 現在淺色、外送綠
+const ERA_CLOTHES: { shirt: string[]; pants: string[] }[] = [
+  { shirt: ['#f2efe6', '#ddd6c4', '#cbc3aa'], pants: ['#3c3c40', '#4a4339', '#2f3640'] },
+  { shirt: ['#e8e0cc', '#b9bf9a', '#d8d0b8', '#9fb0c2'], pants: ['#6b6450', '#3b4452', '#5a5446'] },
+  { shirt: ['#d9534f', '#f0ad4e', '#5bc0de', '#eeeeee', '#7d5ba6'], pants: ['#3a5a8a', '#2d2d2d', '#8a6a4a'] },
+  { shirt: ['#2f2f2f', '#f5f5f5', '#6c7a89', '#a3c1ad'], pants: ['#1f2a44', '#3d3d3d', '#c2b280'] },
+  { shirt: ['#ffffff', '#f7c6c7', '#89c4f4', '#2ecc71', '#f39c12'], pants: ['#222222', '#4a6fa5', '#b8b8b8'] },
+];
+
+// clothesOf：某人在某年代穿什麼顏色（依編號雜湊，同一個人整個年代穿同一套）。
+function clothesOf(era: number, k: number): [string, string] {
+  const c = ERA_CLOTHES[era], h = hash2(k, era, 81);
+  return [c.shirt[h % c.shirt.length], c.pants[(h >> 4) % c.pants.length]];
+}
+
 interface Actor {
   root: THREE.Object3D; mixer: THREE.AnimationMixer; acts: Record<Clip, THREE.AnimationAction>;
   clip: Clip | null; who: number;
   handL: THREE.Object3D | null; handR: THREE.Object3D | null;
   hoe: THREE.Mesh; stool: THREE.Mesh;
+  shirt: THREE.MeshStandardMaterial[]; pants: THREE.MeshStandardMaterial[];   // 這個演員自己的衣服材質（複製出來才能各自換色）
+  dressed: string;   // 目前穿的是「誰、哪個年代」，換人或換年代才重新上色
 }
 // 一個人這一幀要畫在哪、面向哪、播什麼
 interface Pose { x: number; y: number; z: number; heading: number; clip: Clip; speed: number }
@@ -62,7 +80,11 @@ export class People {
   private s = new THREE.Vector3();
   private heading: Float32Array;     // 每個人面向的角度（走路時轉向前進方向）
   private last = performance.now();
+  private poses = new Map<number, Pose>();   // 上一幀每個人的站位（跟拍用）
   visible = 0; nearCount = 0; midCount = 0;   // 這一幀各級畫了幾個人（效能面板用）
+  era = 0;                                     // 目前年代（決定衣服配色）
+  private midShirt: THREE.InstancedMesh[] = []; private midPants: THREE.InstancedMesh[] = [];
+  private col2 = new THREE.Color();
 
   constructor(map: TaipeiMap, town: Town, count: number) {
     this.map = map; this.town = town;
@@ -94,6 +116,9 @@ export class People {
         if (!mesh.isMesh) return;
         const im = new THREE.InstancedMesh(mesh.geometry.clone().applyMatrix4(mesh.matrixWorld), mesh.material, count);
         im.count = 0; im.castShadow = true; im.frustumCulled = false;
+        const mname = (mesh.material as THREE.Material).name;
+        if (mname === 'cotton' || mname === 'twill') for (let i = 0; i < count; i++) im.setColorAt(i, this.col.set('#fff'));
+        if (mname === 'cotton') this.midShirt.push(im); if (mname === 'twill') this.midPants.push(im);
         this.mid.push(im); this.group.add(im);
       });
       const clips = Object.fromEntries(CLIPS.map(n => [n, near.animations.find(a => a.name === n)])) as Record<Clip, THREE.AnimationClip | undefined>;
@@ -107,14 +132,21 @@ export class People {
       // 近景演員：同一個模型複製 40 份（SkeletonUtils.clone 會連骨架一起複製，每份可以各自播動作）
       for (let k = 0; k < NEAR_MAX; k++) {
         const root = cloneSkinned(near.scene);
-        root.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.frustumCulled = false; });
+        const shirt: THREE.MeshStandardMaterial[] = [], pants: THREE.MeshStandardMaterial[] = [];
+        root.traverse(o => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.frustumCulled = false;
+          const mat = m.material as THREE.MeshStandardMaterial;
+          if (mat.name === 'cotton' || mat.name === 'twill') { const c = mat.clone(); m.material = c; (mat.name === 'cotton' ? shirt : pants).push(c); }
+        });
         root.visible = false;
         const mixer = new THREE.AnimationMixer(root);
         const acts = {} as Record<Clip, THREE.AnimationAction>;
         for (const n of CLIPS) { const c = clips[n] ?? clips.walk!; acts[n] = mixer.clipAction(c); }
         const hoe = new THREE.Mesh(hoeGeo, wood); hoe.add(new THREE.Mesh(bladeGeo, iron)); hoe.visible = false; hoe.castShadow = true;
         const stool = new THREE.Mesh(stoolGeo, wood); stool.visible = false; stool.castShadow = true;
-        this.actors.push({ root, mixer, acts, clip: null, who: -1, handL: root.getObjectByName('hand_l') ?? null, handR: root.getObjectByName('hand_r') ?? null, hoe, stool });
+        this.actors.push({ root, mixer, acts, clip: null, who: -1, handL: root.getObjectByName('hand_l') ?? null, handR: root.getObjectByName('hand_r') ?? null, hoe, stool, shirt, pants, dressed: '' });
         this.group.add(root, hoe, stool);
       }
     } catch (err) { console.warn('[people] 人物精模載入失敗，全部用遠景小人', err); }
@@ -197,6 +229,7 @@ export class People {
       }
     }
 
+    this.poses = poses;
     // 依距離分級：近景候選依距離排序取前 40，已經在演的人優先保留（演員固定配對，動作不會跳）
     const dist = new Map<number, number>();
     for (const [k, ps] of poses) dist.set(k, this.p.set(ps.x, ps.y, ps.z).distanceTo(camera.position));
@@ -224,6 +257,9 @@ export class People {
       if (this.mid.length && dist.get(k)! < MID_M) {
         this.m4.compose(this.p, this.q, this.s.set(1, 1, 1));
         for (const im of this.mid) im.setMatrixAt(nm, this.m4);
+        const [sc, pc] = clothesOf(this.era, k);
+        for (const im of this.midShirt) im.setColorAt(nm, this.col2.set(sc));
+        for (const im of this.midPants) im.setColorAt(nm, this.col2.set(pc));
         nm++;
       } else {
         this.m4.compose(this.p, this.q, this.s.set(farScale, farScale, farScale));
@@ -234,13 +270,26 @@ export class People {
     }
     this.far.count = nf; this.far.instanceMatrix.needsUpdate = true;
     if (this.far.instanceColor) this.far.instanceColor.needsUpdate = true;
-    for (const im of this.mid) { im.count = nm; im.instanceMatrix.needsUpdate = true; }
+    for (const im of this.mid) { im.count = nm; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
     this.nearCount = this.byPerson.size; this.midCount = nm; this.visible = this.byPerson.size + nm + nf;
   }
+
+  // poseOf：某人上一幀畫在哪（跟拍用）；不在畫面上（室內、太遠）回傳 null。
+  poseOf(k: number): Pose | null { return this.poses.get(k) ?? null; }
+
+  // nearest：目前最近的近景演員在演誰（跟拍挑人用），沒有就回傳 −1。
+  nearest(): number { const it = this.byPerson.keys().next(); return it.done ? -1 : it.value; }
 
   // drive：讓近景演員站到位、播對的動作（換動作時 0.3 秒交叉淡入），並擺好鋤頭與矮凳。
   private drive(act: Actor, ps: Pose, dt: number): void {
     act.root.visible = true;
+    const key = `${act.who}.${this.era}`;
+    if (act.dressed !== key) {
+      const [sc, pc] = clothesOf(this.era, act.who);
+      for (const m of act.shirt) m.color.set(sc);
+      for (const m of act.pants) m.color.set(pc);
+      act.dressed = key;
+    }
     act.root.position.set(ps.x, ps.y, ps.z);
     act.root.quaternion.copy(this.q);
     if (act.clip !== ps.clip) {

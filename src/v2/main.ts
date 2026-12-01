@@ -2,8 +2,10 @@
 import { CELL_M, FP, MAP_H, MAP_W, MINUTES_PER_TICK, START_YEAR, TICKS_PER_DAY, TICKS_PER_YEAR } from './sim/consts.ts';
 import * as THREE from 'three';
 import { Act, getStatic, SNAP_STRIDE } from './sim/world.ts';
+import { ERAS, eraOfYear, yearOf } from './sim/city.ts';
 import { detectQuality, QUALITY, Stage, type Quality } from './render/stage.ts';
 import type { ToMain, ToWorker } from './worker/protocol.ts';
+import { Wheel, type WheelItem } from '../ui/wheel.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
@@ -26,7 +28,7 @@ function timeLabel(tick: number): string {
 // ===== 建立舞台（主執行緒自己產生一份地圖：地圖不吃種子，和 Worker 算出來的一定相同）=====
 const t0 = performance.now();
 const st = getStatic();
-const stage = new Stage($('stage'), st.map, st.town, 600);
+const stage = new Stage($('stage'), st.map, st.town, st.graph, 600);
 const buildMs = performance.now() - t0;
 const qSel = $<HTMLSelectElement>('quality');
 for (const q of Object.keys(QUALITY) as Quality[]) qSel.add(new Option(`畫質：${QUALITY[q].label}`, q));
@@ -41,7 +43,7 @@ void stage.loadModels(import.meta.env.BASE_URL + 'models/v2/');
 const worker = new Worker(new URL('./worker/sim.worker.ts', import.meta.url), { type: 'module' });
 const send = (m: ToWorker) => worker.postMessage(m);
 let prev: Int32Array | null = null, cur: Int32Array | null = null;
-let prevTick = 0, curTick = 0, curAt = 0, interval = 100, stepMs = 0;
+let prevTick = 0, curTick = 0, curAt = 0, interval = 100, stepMs = 0, rebuilt = 0;
 worker.onmessage = (e: MessageEvent<ToMain>) => {
   const msg = e.data;
   if (msg.type === 'snapshot') {
@@ -49,6 +51,8 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
     if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
     prev = cur ?? msg.people; prevTick = cur ? curTick : msg.tick;
     cur = msg.people; curTick = msg.tick; curAt = now; stepMs = msg.stepMs;
+    if (msg.sites) rebuilt += stage.town.applySites(msg.sites);   // 建築有改建、新蓋、拆除：只重建變動的分塊
+    stage.setYear(yearOf(curTick));
     updateCensus(cur, curTick);
   } else if (msg.type === 'error') toast(msg.text);
 };
@@ -79,7 +83,7 @@ function updateCensus(a: Int32Array, tick: number): void {
     else if (a[o + 2] === Act.Sleep) sleep++;
     else if (a[o + 2] === Act.Work) work++;
   }
-  $('time').textContent = timeLabel(tick);
+  $('time').textContent = `${timeLabel(tick)}（${ERAS[eraOfYear(yearOf(tick))].name}）`;
   $('census').textContent = `居民 ${a.length / SNAP_STRIDE}｜睡覺 ${sleep}｜上班上學 ${work}｜在路上 ${walking}`;
 }
 
@@ -124,6 +128,27 @@ function runBench(now: number, dt: number): void {
     bench = null;
   }
 }
+
+// ===== 環狀選單（沿用 V1 src/ui/wheel.ts；SPEC 第 10 節，T2 先放天氣、跟拍、速度、全景，天災 T6 再補）=====
+const wheelItems: WheelItem[] = [
+  { key: 'speed', label: '速度', icon: '⏱' },
+  { key: 'weather', label: '天氣', icon: '☂' },
+  { key: 'follow', label: '跟拍', icon: '◉' },
+  { key: 'overview', label: '全景', icon: '◍' },
+];
+if (DEV) wheelItems.push({ key: 'jumpEra', label: '下個年代', icon: '⏭' });   // 開發者模式（SPEC 第 9.5 節）
+const wheel = new Wheel($('wheel'), wheelItems, key => {
+  intro = null;   // 玩家自己操作了，取消開場推近
+  if (key === 'speed') { setSpeed((speedIdx + 1) % SPEEDS.length); toast(`速度：${SPEEDS[speedIdx][0]}`); }
+  else if (key === 'weather') { stage.raining = !stage.raining; toast(stage.raining ? '下雨了' : '放晴'); }
+  else if (key === 'follow') {
+    if (stage.follow >= 0) { stage.follow = -1; toast('停止跟拍'); }
+    else { stage.follow = stage.people.nearest(); toast(stage.follow >= 0 ? '跟拍最近的居民（再選一次停止）' : '附近沒有人可以跟拍，先拉近一點'); }
+  } else if (key === 'overview') { stage.follow = -1; stage.lookAt(MAP_W * CELL_M / 2, MAP_H * CELL_M / 2, 5200); }
+  else if (key === 'jumpEra') { send({ type: 'jumpEra' }); toast('快轉到下一個年代（幾秒）'); }
+});
+if (DEV) (window as unknown as { __jumpEra: () => void }).__jumpEra = () => send({ type: 'jumpEra' });   // 除錯用：主控台跳下一個年代
+$('wheelBtn').addEventListener('click', () => (wheel.isOpen ? wheel.close() : wheel.open(innerWidth / 2, innerHeight / 2)));
 
 // ===== 開場推近（SPEC V2.3 第 3.4 節）=====
 // 先停在書桌上的玻璃球 2.5 秒，再用 3.5 秒推近到「戶外人最多」的建築前（市集、田、聊天圈），停在 90 公尺，並切到 1×，
@@ -181,6 +206,8 @@ function frame(now: number): void {
     stage.setTime(FIXED_HOUR >= 0 ? FIXED_HOUR * TICKS_PER_DAY / 24 : prevTick + (curTick - prevTick) * a);
     stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval);
   }
+  // 車流與捷運：暫停時停住；快轉時跟著加快，但最多 4 倍（再快只會變成一片殘影）
+  stage.tickFx(Math.min(0.1, dt / 1000), Math.min(4, SPEEDS[speedIdx][1]));
   stage.render();
   if (DEV) perfPanel();
   requestAnimationFrame(frame);
@@ -200,7 +227,7 @@ function perfPanel(): void {
     `FPS ${(1000 / avg).toFixed(1)}（${avg.toFixed(1)} ms）  ${c.width}×${c.height}  畫質${QUALITY[stage.quality].label}`,
     `draw call ${info.calls}  三角面 ${(info.triangles / 1000).toFixed(0)}k  居民 近 ${stage.people.nearCount}／中 ${stage.people.midCount}／共 ${stage.people.visible}  精模街屋 ${stage.near.active}`,
     `視角 ${stage.micro > 0.5 ? '微縮' : stage.distance() > 300 ? '城市' : '街景'}  移軸 ${stage.tiltK.toFixed(2)}`,
-    `模擬 ${stepMs.toFixed(3)} ms/tick  速度 ${SPEEDS[speedIdx][0]}  地圖建置 ${buildMs.toFixed(0)} ms`,
+    `建築重建分塊累計 ${rebuilt}  模擬 ${stepMs.toFixed(3)} ms/tick  速度 ${SPEEDS[speedIdx][0]}  地圖建置 ${buildMs.toFixed(0)} ms`,
     `鏡頭距離 ${stage.distance().toFixed(0)} m  目標 (${stage.controls.target.x.toFixed(0)}, ${stage.controls.target.z.toFixed(0)})`,
   ].join('\n');
 }

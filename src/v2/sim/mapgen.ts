@@ -4,7 +4,8 @@
 import { hash2 } from '../../sim/rng.ts';
 import { CELLS, Land, MAP_H, MAP_W } from './consts.ts';
 import {
-  BEACH_W, COAST, DISTRICTS, HILLS, PLAIN_M, ROADS, SEA_DEPTH_M, WATERWAYS_1945, ZONES,
+  BEACH_W, CANAL_COVER_YEAR, CANAL_LIUGONG, COAST, DISTRICTS, HILLS, PARK_RECT, PARK_YEAR, PLAIN_M, RIVER_CUT_YEAR,
+  RIVER_KEELUNG_1945, RIVER_KEELUNG_1991, ROADS, SEA_DEPTH_M, WATERWAYS_1945, ZONES,
   type Pt, type Waterway,
 } from './layout.ts';
 
@@ -69,7 +70,7 @@ function segDist2(px: number, py: number, ax: number, ay: number, bx: number, by
 }
 
 // forBand：對折線周圍 r 格內的每一格呼叫 fn（每格只呼叫一次）。道路寬度與河道寬度都用它畫。
-function forBand(pts: readonly Pt[], r: number, fn: (i: number) => void): void {
+export function forBand(pts: readonly Pt[], r: number, fn: (i: number) => void): void {
   const done = new Set<number>();
   for (let k = 1; k < pts.length; k++) {
     const [ax, ay] = pts[k - 1], [bx, by] = pts[k];
@@ -212,4 +213,41 @@ export function mapHash(m: TaipeiMap): string {
   const mix = (v: number) => { x ^= v; x = Math.imul(x, 0x01000193); };
   for (let i = 0; i < CELLS; i++) { mix(m.h[i]); mix(m.land[i]); mix(m.water[i]); mix(m.roadC[i]); mix(m.district[i]); }
   return (x >>> 0).toString(16).padStart(8, '0');
+}
+
+// eraTerrain：依年份改地形（T2，SPEC 第 4 節）。從開局的地圖（已含建築）複製一份再改，不動原本那份（模擬用的路網與建築不變）。
+// - 1970 瑠公圳加蓋：明渠的水面拿掉，變成道路
+// - 1991 基隆河截彎取直：舊河道填平成河濱公園，沿新河道挖出河床（道路經過的地方保留成橋）
+// - 1994 眷村變公園：PARK_RECT 裡除了道路以外的格子都變成公園
+export function eraTerrain(base: TaipeiMap, year: number): TaipeiMap {
+  const m: TaipeiMap = { h: base.h.slice(), land: base.land.slice(), water: base.water.slice(), roadC: base.roadC, district: base.district };
+  if (year >= CANAL_COVER_YEAR) {
+    forBand(CANAL_LIUGONG.pts, CANAL_LIUGONG.w / 2, i => {
+      if (m.water[i] === NO_WATER) return;
+      m.water[i] = NO_WATER; m.land[i] = Land.Road; m.h[i] = Math.round(PLAIN_M * 1000);
+    });
+  }
+  if (year >= RIVER_CUT_YEAR) {
+    const ww = RIVER_KEELUNG_1991, level = Math.round((PLAIN_M - ww.drop) * 1000);
+    forBand(RIVER_KEELUNG_1945.pts, RIVER_KEELUNG_1945.w / 2, i => {
+      if (m.land[i] !== Land.River) return;
+      m.water[i] = NO_WATER; m.land[i] = Land.Park; m.h[i] = level + 1500;
+    });
+    forBand(ww.pts, ww.w / 2, i => {
+      if (m.land[i] === Land.Road || m.land[i] === Land.Sea) return;
+      m.water[i] = level; m.h[i] = level - ww.depth * 1000; m.land[i] = Land.River;
+    });
+  }
+  if (year >= PARK_YEAR) {
+    for (let y = 0; y < MAP_H; y++) for (let x = 0; x < MAP_W; x++) {
+      const i = y * MAP_W + x;
+      if (m.land[i] !== Land.Road && inPoly(x, y, PARK_RECT)) m.land[i] = Land.Park;
+    }
+  }
+  return m;
+}
+
+// eraTerrainKey：這一年的地形是哪一個版本（年份跨過 1970、1991、1994 時才會變，畫面用它判斷要不要重建地形）。
+export function eraTerrainKey(year: number): number {
+  return (year >= CANAL_COVER_YEAR ? 1 : 0) + (year >= RIVER_CUT_YEAR ? 2 : 0) + (year >= PARK_YEAR ? 4 : 0);
 }

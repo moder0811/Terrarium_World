@@ -119,3 +119,78 @@ describe('V2 確定性', () => {
     expect(() => deserialize(JSON.stringify({ ...w, version: 9 }))).toThrow();
   });
 });
+
+// ===== T2 年代系統 =====
+import { ERAS, eraOfYear, STYLE_GONE, yearOf } from '../src/v2/sim/city.ts';
+import { eraTerrain, forBand, NO_WATER as NW } from '../src/v2/sim/mapgen.ts';
+import { CANAL_LIUGONG, PARK_RECT, RIVER_KEELUNG_1945 } from '../src/v2/sim/layout.ts';
+import { TICKS_PER_YEAR } from '../src/v2/sim/consts.ts';
+
+// runToYear：跑到某一年的年初再多 d 天。
+function runToYear(w: World, year: number, d = 0): void { runTicks(w, (year - 1945) * TICKS_PER_YEAR + d * TICKS_PER_DAY - w.tick); }
+// cellAt：折線第 k 個點附近的格子編號。
+const cellAt = (pts: readonly (readonly [number, number])[], k: number) => pts[k][1] * MAP_W + pts[k][0];
+
+describe('V2 年代系統（T2）', () => {
+  it('年份對應年代：1945 戰後、1960 起飛、1980 繁華、1996 捷運、2010 之後是現在', () => {
+    expect([1945, 1959, 1960, 1979, 1980, 1995, 1996, 2009, 2010, 2026].map(eraOfYear)).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+    expect(ERAS.map(e => e.name)).toEqual(['戰後', '起飛', '繁華', '捷運', '現在']);
+  });
+
+  it('換到起飛年代後依序改建：一次只有幾間搭鷹架，改好的房子比較高；之後年代的地塊開始蓋', () => {
+    const w = createWorld(21);
+    runToYear(w, 1961);   // 一年只有 24 個遊戲日：1960 開始的改建約 4.5 年換完一輪，1961 年正在進行
+    expect(yearOf(w.tick)).toBe(1961);
+    expect(w.era).toBe(1);
+    const st = getStatic();
+    const renov = w.renov.filter(Boolean).length;
+    expect(renov).toBeGreaterThan(0);
+    expect(renov).toBeLessThanOrEqual(12);                 // 每天最多 2 間 × 6 天
+    const done = w.style.map((_, i) => i).filter(i => w.style[i] === 1);
+    expect(done.length).toBeGreaterThan(30);
+    const avg = (ids: number[], f: (i: number) => number) => ids.reduce((s, i) => s + f(i), 0) / ids.length;
+    expect(avg(done, i => w.floors[i])).toBeGreaterThan(avg(done, i => st.town.sites[i].floors));
+    expect(st.town.sites.some((s, i) => s.era0 === 1 && w.style[i] >= 0)).toBe(true);
+  });
+
+  it('1994 眷村拆成公園：公園範圍的房子拆除，沒有人還住在被拆的房子裡', () => {
+    const w = createWorld(22);
+    runToYear(w, 1995);
+    expect(w.parkDone).toBe(true);
+    const st = getStatic();
+    const gone = w.style.map((_, i) => i).filter(i => w.style[i] === STYLE_GONE);
+    expect(gone.length).toBeGreaterThan(0);
+    for (const i of gone) expect(inPoly(st.town.sites[i].x, st.town.sites[i].y, PARK_RECT)).toBe(true);
+    for (const p of w.people) expect(w.style[p.home]).toBeGreaterThanOrEqual(0);
+  });
+
+  it('地形依年代改變：1970 瑠公圳加蓋、1991 基隆河截彎取直、1994 眷村變公園', () => {
+    const base = getStatic().map;
+    // 圳上找一格開局真的有水的（道路經過的地方是橋，本來就沒有水）
+    let canal = -1;
+    forBand(CANAL_LIUGONG.pts, CANAL_LIUGONG.w / 2, i => { if (canal < 0 && base.water[i] !== NW) canal = i; });
+    expect(canal).toBeGreaterThanOrEqual(0);
+    const oldRiver = cellAt(RIVER_KEELUNG_1945.pts, 2), newRiver = cellAt(RIVER_KEELUNG_1991.pts, 1);
+    expect(eraTerrain(base, 1950).water[canal]).not.toBe(NW);
+    const m71 = eraTerrain(base, 1971);
+    expect(m71.water[canal]).toBe(NW);
+    expect(m71.land[canal]).toBe(Land.Road);
+    const m92 = eraTerrain(base, 1992);
+    if (base.land[oldRiver] === Land.River) expect(m92.land[oldRiver]).toBe(Land.Park);
+    expect(m92.water[newRiver] !== NW || m92.land[newRiver] === Land.Road).toBe(true);
+    const m95 = eraTerrain(base, 1995);
+    const [px, py] = [PARK_RECT[0][0] + 8, PARK_RECT[0][1] + 8];
+    const pc = py * MAP_W + px;
+    expect([Land.Park, Land.Road]).toContain(m95.land[pc]);
+    expect(base.water[canal]).not.toBe(NW);   // 原本的地圖不能被改到（模擬用的那份）
+  });
+
+  it('跨過改建期間存檔再讀檔，結果和一路跑到底相同', () => {
+    const a = createWorld(23); runToYear(a, 1961, 20);
+    const b = createWorld(23); runToYear(b, 1961, 3);
+    expect(b.renov.some(Boolean)).toBe(true);
+    const c = deserialize(serialize(b));
+    runTicks(c, a.tick - c.tick);
+    expect(hashWorld(c)).toBe(hashWorld(a));
+  });
+});
