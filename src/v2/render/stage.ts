@@ -11,12 +11,13 @@ import { HorizontalTiltShiftShader } from 'three/examples/jsm/shaders/Horizontal
 import { VerticalTiltShiftShader } from 'three/examples/jsm/shaders/VerticalTiltShiftShader.js';
 import { CELL_M, MAP_H, MAP_W, TICKS_PER_DAY } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
-import type { Town } from '../sim/town.ts';
-import type { RoadGraph } from '../sim/roads.ts';
 import { eraOfYear } from '../sim/city.ts';
 import { eraTerrain, eraTerrainKey } from '../sim/mapgen.ts';
 import { Traffic } from './traffic.ts';
 import { Landmarks } from './landmarks.ts';
+import { PoliceChase, Vignettes } from './vignettes.ts';
+import { Crowd } from './crowd.ts';
+import type { Static } from '../sim/world.ts';
 import { NearHouses } from './nearHouses.ts';
 import { People } from './people.ts';
 import { Props } from './props.ts';
@@ -74,6 +75,9 @@ export class Stage {
 
   traffic: Traffic;
   landmarks: Landmarks;
+  vignettes: Vignettes;
+  private chase = new PoliceChase();
+  private crowd: Crowd;
   hour = 12;                       // 目前遊戲鐘點（夜市開收、居民站位用）
   raining = false;                 // 環狀選單的「天氣」：下雨時光線變暗、天空變灰、畫雨絲
   follow = -1;                     // 跟拍中的居民編號，−1 表示沒有跟拍
@@ -81,7 +85,12 @@ export class Stage {
   era = -1;                        // 目前畫面套用的年代
   private terrainKey = 0;          // 目前地形是哪個年代版本（mapgen.ts 的 eraTerrainKey）
 
-  constructor(host: HTMLElement, map: TaipeiMap, town: Town, graph: RoadGraph, population: number) {
+  private capacity: number;
+
+  // capacity：畫面上最多幾個人（600 名居民 + 場景單元的臨時演員 + 背景路人）
+  constructor(host: HTMLElement, st: Static, capacity: number) {
+    const { map, town, graph } = st;
+    this.capacity = capacity;
     this.map = map;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true;
@@ -109,10 +118,13 @@ export class Stage {
     this.town = new TownView(map, town);
     this.near = new NearHouses(this.town);
     this.props = new Props(map, town);
-    this.people = new People(map, town, population);
+    this.people = new People(map, town, capacity);
     this.traffic = new Traffic(map, graph);
     this.landmarks = new Landmarks(map);
     this.scene.add(this.landmarks.group);
+    this.vignettes = new Vignettes(st);
+    this.crowd = new Crowd(map, graph);
+    this.scene.add(this.vignettes.group);
     // 雨絲：鏡頭目標周圍 240 公尺見方內 2,500 條短線，每幀往下掉，掉到底再從上面出現
     const rp = new Float32Array(2500 * 6);
     for (let i = 0; i < 2500; i++) {
@@ -140,7 +152,7 @@ export class Stage {
   async loadModels(base: string): Promise<void> {
     await Promise.all([
       this.near.load(base + 'house.redbrick.intact.lod0.glb'),
-      this.people.load(base + 'human.man_mid.postwar1.lod0.glb', base + 'human.man_mid.postwar1.lod1.glb', 600),
+      this.people.load(base + 'human.man_mid.postwar1.lod0.glb', base + 'human.man_mid.postwar1.lod1.glb', this.capacity),
       this.loadTrees(base),
     ]);
   }
@@ -272,6 +284,12 @@ export class Stage {
     this.traffic.update(dt, flow, this.distance() < 1400);
     this.landmarks.update(this.camera, this.hour, Math.max(0, this.era), dt * Math.max(0.3, Math.min(3, flow)));
     this.people.hour = this.hour;
+    // 場景單元、夜市跑警察、背景路人（T4）：都是臨時演員，填進 people.extras
+    const ft = dt * Math.max(0, Math.min(3, flow));
+    this.vignettes.update(this.people, this.camera, Math.max(0, this.era), this.hour, ft, k => this.town.isBuilt(k));
+    const tg = this.controls.target;
+    this.chase.update(this.people, this.map, this.hour, ft, Math.hypot(tg.x - 540, tg.z - 808) < 500 && this.distance() < 700);
+    this.crowd.update(this.people, this.hour, dt, Math.min(flow, 4), this.distance() < 900);
     this.rain.visible = this.raining && this.distance() < 800;
     if (this.rain.visible) {
       // 雨絲跟著鏡頭目標走；每條往下掉，掉出底部就繞回頂部（取餘數）
@@ -301,6 +319,16 @@ export class Stage {
     this.near.update(this.controls.target, this.distance());
     this.renderer.info.reset();
     if (this.tiltK > 0.01) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+  }
+
+  // pickGround：螢幕上的一點對應到地面的哪裡（射線打到地形網格），打不到回傳 null。自學關鍵字：raycasting、NDC。
+  pickGround(clientX: number, clientY: number): THREE.Vector3 | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);   // 換成 −1..1 的裝置座標
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const hit = ray.intersectObject(this.terrain.group, true)[0];
+    return hit ? hit.point : null;
   }
 
   // distance：鏡頭到目標的距離（公尺）。

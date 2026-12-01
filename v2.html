@@ -21,6 +21,15 @@
   <pre id="perf" class="perf" hidden></pre>
   <div id="toast" class="toast" role="status"></div>
 
+  <!-- 場景單元卡片（SPEC 第 6.1 節）：點一個角落，跳出「誰、在做什麼、為什麼」 -->
+  <section id="card" class="card" hidden>
+    <button class="x" id="cardClose" type="button" aria-label="關閉">×</button>
+    <h3 id="cName"></h3>
+    <p class="who" id="cWho"></p>
+    <p id="cWhat"></p>
+    <p class="why" id="cWhy"></p>
+  </section>
+
   <!-- 環狀選單（沿用 V1 src/ui/wheel.ts）：按住 Tab 或 Q，或點右下角圓鈕 -->
   <button id="wheelBtn" class="wheel-btn" type="button" aria-label="開啟選單（按住 Tab 或 Q）">◎</button>
   <div id="wheel" class="wheel" hidden></div>

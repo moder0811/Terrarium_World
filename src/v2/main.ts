@@ -28,7 +28,8 @@ function timeLabel(tick: number): string {
 // ===== 建立舞台（主執行緒自己產生一份地圖：地圖不吃種子，和 Worker 算出來的一定相同）=====
 const t0 = performance.now();
 const st = getStatic();
-const stage = new Stage($('stage'), st.map, st.town, st.graph, 600);
+// 畫面容量 1,200 人：600 名居民 + 約 250 個場景單元的臨時演員 + 約 200 個背景路人（T4）
+const stage = new Stage($('stage'), st, 1200);
 const buildMs = performance.now() - t0;
 const qSel = $<HTMLSelectElement>('quality');
 for (const q of Object.keys(QUALITY) as Quality[]) qSel.add(new Option(`畫質：${QUALITY[q].label}`, q));
@@ -149,6 +150,26 @@ const wheel = new Wheel($('wheel'), wheelItems, key => {
 });
 if (DEV) (window as unknown as { __jumpEra: () => void }).__jumpEra = () => send({ type: 'jumpEra' });   // 除錯用：主控台跳下一個年代
 $('wheelBtn').addEventListener('click', () => (wheel.isOpen ? wheel.close() : wheel.open(innerWidth / 2, innerHeight / 2)));
+
+// ===== 點角落看卡片（SPEC 第 6.1 節）=====
+// 在畫面上點一下（不是拖曳）：找離點擊位置最近、正在演出的角落，鏡頭拉近，跳出「誰、在做什麼、為什麼」。
+let downAt: [number, number] | null = null;
+stage.renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+stage.renderer.domElement.addEventListener('pointerup', e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;   // 移動超過 5 像素算拖曳
+  const p = stage.pickGround(e.clientX, e.clientY);
+  const c = p ? stage.vignettes.nearest(p.x, p.z) : null;
+  if (!c || !c.scene) { $('card').hidden = true; return; }
+  intro = null;
+  stage.follow = -1;
+  stage.lookAt(c.x, c.z, 45);
+  $('cName').textContent = c.scene.name;
+  $('cWho').textContent = c.scene.card.who;
+  $('cWhat').textContent = c.scene.card.what;
+  $('cWhy').textContent = c.scene.card.why;
+  $('card').hidden = false;
+});
+$('cardClose').addEventListener('click', () => { $('card').hidden = true; });
 
 // ===== 開場推近（SPEC V2.3 第 3.4 節）=====
 // 先停在書桌上的玻璃球 2.5 秒，再用 3.5 秒推近到「戶外人最多」的建築前（市集、田、聊天圈），停在 90 公尺，並切到 1×，

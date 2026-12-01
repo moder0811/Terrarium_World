@@ -227,3 +227,48 @@ describe('V2 第一批地標（T3）', () => {
     expect(after).toBeGreaterThan(0);
   });
 });
+
+// ===== T4 場景單元 =====
+import { placeVignettes, sceneAt, TEMPLATES } from '../src/v2/sim/vignettes.ts';
+
+describe('V2 場景單元（T4）', () => {
+  const st = getStatic();
+  const vs = placeVignettes(st);
+
+  it('50 個角落：大安 20、士林 20、海岸與陽明山合計 10；每棟建築最多一個、彼此至少隔 6 格', () => {
+    expect(vs.length).toBe(50);
+    const count = (a: string) => vs.filter(v => v.area === a).length;
+    expect(count('daan')).toBe(20);
+    expect(count('shilin')).toBe(20);
+    expect(count('coast') + count('mountain')).toBe(10);
+    expect(new Set(vs.map(v => v.site)).size).toBe(50);
+    for (const a of vs) for (const b of vs) {
+      if (a === b) continue;
+      const A = st.town.sites[a.site], B = st.town.sites[b.site];
+      expect((A.x - B.x) ** 2 + (A.y - B.y) ** 2).toBeGreaterThanOrEqual(36);
+    }
+  });
+
+  it('隨機抽 10 個角落都有戲：下午 3 點到晚上 8 點之間都在演、至少 2 個角色、卡片有誰／做什麼／為什麼', () => {
+    for (let k = 0; k < 10; k++) {
+      const v = vs[(k * 37 + 11) % vs.length];
+      for (const era of [0, 2, 4]) {
+        const scenes = [15, 16, 17, 18, 19, 20].map(h => sceneAt(v, era, h)).filter(s => s);
+        expect(scenes.length, `${TEMPLATES[v.tpl].key} 年代 ${era}`).toBeGreaterThan(0);
+        const s = scenes[0]!;
+        expect(s.actors.length).toBeGreaterThanOrEqual(2);
+        expect(s.name && s.card.who && s.card.what && s.card.why).toBeTruthy();
+      }
+    }
+  });
+
+  it('行業隨年代換代：柑仔店 → 便利商店、三輪車伕 → 共享機車、布袋戲棚 → 手搖飲店', () => {
+    const at = (key: string, era: number) => TEMPLATES.find(t => t.key === key)!.scene(era, 1).name;
+    expect(at('store', 0)).toBe('柑仔店');
+    expect(at('store', 2)).toBe('便利商店');
+    expect(at('ride', 0)).toContain('三輪車');
+    expect(at('ride', 4)).toContain('共享機車');
+    expect(at('fun', 0)).toBe('布袋戲棚');
+    expect(at('fun', 4)).toBe('手搖飲店');
+  });
+});

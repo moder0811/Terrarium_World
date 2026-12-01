@@ -22,6 +22,7 @@ import { lmCenter } from './landmarks.ts';
 import { heightAt } from './terrain.ts';
 import { siteMatrix } from './town.ts';
 
+export const EXTRA_ID = 100000;   // 臨時演員的編號起點
 const SHOW_M = 1400;       // 鏡頭離目標超過這個距離就不畫居民
 // [舊代碼備查 2026-12-01] NEAR_MAX 原本 40（SPEC 上限）：每個精模 11 個部位，40 人加上陰影約 900 次 draw call，1080p 每幀 27.9 ms，
 // 降到 24 人，並且只有 50 公尺內的演員畫陰影（SHADOW_M）。
@@ -64,7 +65,7 @@ interface Actor {
   dressed: string;   // 目前穿的是「誰、哪個年代」，換人或換年代才重新上色
 }
 // 一個人這一幀要畫在哪、面向哪、播什麼
-interface Pose { x: number; y: number; z: number; heading: number; clip: Clip; speed: number }
+export interface Pose { x: number; y: number; z: number; heading: number; clip: Clip; speed: number }
 
 export class People {
   group = new THREE.Group();
@@ -83,6 +84,8 @@ export class People {
   private heading: Float32Array;     // 每個人面向的角度（走路時轉向前進方向）
   private last = performance.now();
   private poses = new Map<number, Pose>();   // 上一幀每個人的站位（跟拍用）
+  // 臨時演員（T4）：場景單元的固定角色與背景路人，不進模擬，由 Vignettes、Crowd 每幀填入；編號從 EXTRA_ID 起跳，不會和居民撞號
+  extras = new Map<number, Pose>();
   visible = 0; nearCount = 0; midCount = 0;   // 這一幀各級畫了幾個人（效能面板用）
   era = 0;                                     // 目前年代（決定衣服配色）
   hour = 12;                                   // 目前遊戲鐘點（夜市站位用，Stage 每幀設定）
@@ -279,6 +282,7 @@ export class People {
       }
     }
 
+    if (camDist <= SHOW_M) for (const [k, ps] of this.extras) poses.set(k, ps);
     this.poses = poses;
     // 依距離分級：近景候選依距離排序取前 40，已經在演的人優先保留（演員固定配對，動作不會跳）
     const dist = new Map<number, number>();

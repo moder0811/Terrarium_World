@@ -28,3 +28,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color:
 .wheel .icon { font-size: 15px; }
 .wheel .label { font-size: 9px; fill: var(--muted); }
 .wheel .center { font-size: 10px; fill: var(--brass); }
+/* 場景單元卡片 */
+.card { position: fixed; left: 12px; bottom: 120px; width: min(340px, calc(100vw - 24px)); padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; z-index: 25; }
+.card h3 { margin: 0 0 6px; font-size: 16px; color: var(--brass); }
+.card p { margin: 4px 0; }
+.card .who { color: var(--muted); font-size: 13px; }
+.card .why { color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 6px; }
+.card .x { position: absolute; right: 6px; top: 4px; border: 0; background: none; color: var(--ink); font-size: 20px; padding: 0 8px; cursor: pointer; }
