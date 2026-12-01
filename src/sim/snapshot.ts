@@ -1,4 +1,4 @@
-import { HOUSE_COST } from './city.ts';
+import { HOUSE_COST, PUBLICS, RENOVATE_COST } from './city.ts';
 import { countFields, hourOf, timeLabel } from './env.ts';
 import { BUILDINGS, ERAS, profession, yearOf } from './era.ts';
 import { aliveCount, ENDINGS } from './fate.ts';
@@ -50,7 +50,9 @@ export interface Snapshot {
   births: number; deaths: number;
   buildings: { type: number; name: string; era: number; cell: number; door: number; progress: number; cost: number; built: boolean }[];
   lots: { cell: number; door: number; started: boolean; progress: number; cost: number; built: boolean }[]; // 民房建地（第 6 階段）
-  houses: number;         // 已蓋好的民房數
+  houses: { cell: number; door: number; style: number; variant: number; renov: number }[]; // 已蓋好的民房（renov：改建進度 0..1，-1 表示沒在改建）
+  publics: { type: number; name: string; cell: number; door: number; started: boolean; progress: number; built: boolean }[];
+  paved: Uint8Array;      // 道路鋪面等級（0 泥土、1 碎石、2 石板、3 柏油）
 }
 
 // makeSnapshot：從世界取出畫面要的資料；sinceEvent 之後的事件才放進 newEvents。
@@ -88,6 +90,8 @@ export function makeSnapshot(world: World, sinceEvent: number): Snapshot {
     births: world.stats.births, deaths: world.stats.deaths,
     buildings: world.buildings.map(b => ({ ...b, name: BUILDINGS[b.type].name, era: BUILDINGS[b.type].era, cost: BUILDINGS[b.type].cost })),
     lots: world.lots.map(l => ({ cell: l.cell, door: l.door, started: l.started, progress: l.progress, cost: HOUSE_COST, built: l.house >= 0 })),
-    houses: world.houses.length,
+    houses: world.houses.map(h => ({ cell: h.cell, door: h.door, style: h.style, variant: h.variant, renov: h.renov < 0 ? -1 : h.renov / RENOVATE_COST })),
+    publics: world.publics.map(p => ({ ...p, name: PUBLICS[p.type].name, progress: p.progress / PUBLICS[p.type].cost })),
+    paved: world.paved.slice(),
   };
 }

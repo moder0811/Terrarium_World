@@ -1,5 +1,6 @@
 // 命運：人口的生老病死、汙染、緊張度、玩家介入、劇情事件卡（敵國來襲、外星人入侵）與結局判定。
 // 原則和前幾個階段一樣：結局不是播固定劇情，而是由模擬數值自然走到；年表寫出走到這裡的原因。
+import { hasPublic, PUBLIC_CLINIC } from './city.ts';
 import { assignStaff, BUILDINGS, ERAS, eraOf, yearOf } from './era.ts';
 import { addEvent, hourOf } from './env.ts';
 import { hash2, rndInt, rndRange } from './rng.ts';
@@ -50,10 +51,12 @@ export function dailyLife(world: World): void {
   if (world.tick % TICKS_PER_YEAR === 6 * TICKS_PER_HOUR) for (const r of world.residents) if (r.alive) r.age++;
   const rng = world.rngWorld;
   world.deathsToday = [];
+  const clinic = hasPublic(world, PUBLIC_CLINIC);
   for (const r of world.residents) {
     if (!r.alive) continue;
     // 每天的死亡機率（萬分率）：60 歲以後逐年升高；餓到極限；汙染超過 600 之後每多 4 點加萬分之一
-    const old = Math.max(0, r.age - 60) * 12;
+    // 診所蓋好後（第 6-2 段），老死機率降為 6 成
+    const old = ((Math.max(0, r.age - 60) * 12 * (clinic ? 6 : 10)) / 10) | 0;
     const starve = r.hunger >= 950 ? 800 : 0;
     const smog = world.pollution > 600 ? ((world.pollution - 600) / 4) | 0 : 0;
     const roll = rndInt(rng, 10000);

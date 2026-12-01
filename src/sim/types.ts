@@ -2,7 +2,7 @@
 // 規則：模擬裡的數值一律是整數（毫米、tick、定點座標），不用 Math.sin 這類跨瀏覽器可能有誤差的浮點函式，
 // 這樣同一個種子、同一串指令在任何機器上都會算出一模一樣的世界（確定性，determinism）。
 
-export const RULES_VERSION = 7; // 7：人口上限 402、蓋新房與分家；6：生老病死、介入、事件卡、結局；5：時代、科技、工作場所；4：砍柴、打水、排水溝； // 3：地圖 96×96、約 200 人；2：tick 改成 2 分鐘。舊存檔不相容
+export const RULES_VERSION = 8; // 8：換時代改建民房、公共建築、道路鋪面；7：人口上限 402、蓋新房與分家；6：生老病死、介入、事件卡、結局；5：時代、科技、工作場所；4：砍柴、打水、排水溝； // 3：地圖 96×96、約 200 人；2：tick 改成 2 分鐘。舊存檔不相容
 
 export const GRID = 96;               // 地圖是 96×96 格，每格 0.5 個世界單位（玻璃球大小不變，格子變細）
 export const CELLS = GRID * GRID;
@@ -81,13 +81,22 @@ export interface Resident {
 
 export interface Job {
   id: number;
-  kind: 'harvest' | 'sow' | 'chop' | 'fetch' | 'dig' | 'tend' | 'build' | 'house';
+  kind: 'harvest' | 'sow' | 'chop' | 'fetch' | 'dig' | 'tend' | 'build' | 'house' | 'renovate' | 'public';
   cell: number;
-  house: number;          // 打水單：送去哪一戶；施工單：哪一棟建築；蓋房單：哪一塊建地（world.lots 的索引）；其他工作單是 -1
+  house: number;          // 打水單、改建單：哪一戶；施工單：哪一棟建築；蓋房單：哪一塊建地（world.lots）；公共建築單：world.publics 的索引；其他是 -1
   assignee: number;       // 領走的居民編號，-1 表示還沒人領
 }
 
-export interface House { cell: number; door: number; water: number } // water：水缸裡的水（份）
+export interface House {
+  cell: number; door: number;
+  water: number;          // 水缸裡的水（份）
+  style: number;          // 目前蓋成哪個時代的樣式（第 6-2 段：換時代後依序拆掉重蓋）
+  variant: number;        // 同一個時代裡的第幾種民房（每時代 3–4 種，依格子雜湊決定）
+  renov: number;          // 改建進度（工時），-1 表示沒有在改建
+}
+
+// 公共建築（2×2，第 6-2 段）：人口與時代到了才動工，蓋好後有小小的效果（見 city.ts 的 PUBLICS 表）。
+export interface Public { type: number; cell: number; door: number; started: boolean; progress: number; built: boolean }
 
 // 民房建地（2×2）。開局就預留好（不能走、不長樹），人口快住滿時才依序動工；蓋好後變成一間 House。
 export interface Lot {
@@ -152,6 +161,7 @@ export interface Stats {
   techTotal: number;      // 累計研究點
   deaths: number; births: number;
   foodDropped: number; woodDropped: number; // 玩家投下的資源（物流帳要算進去）
+  paved: number;          // 目前鋪到哪一級路面（0 泥土、1 碎石、2 石板、3 柏油；年表只在升級時記一筆）
 }
 
 export interface World {
@@ -170,6 +180,8 @@ export interface World {
   foot: Int32Array;       // 踩踏量，用來畫出自然形成的小路
   houses: House[];        // 已經蓋好的民房（開局 34 間，之後蓋好的接在後面，索引不會變）
   lots: Lot[];            // 預留的民房建地（第 6 階段：人口成長時城市往外擴建）
+  publics: Public[];      // 公共建築（學校、市集、診所）
+  paved: Uint8Array;      // 道路鋪面：0 泥土、1 碎石、2 石板、3 柏油（走的人多的地方，跟著時代鋪）
   granary: { cell: number; door: number; food: number };
   plaza: number;
   residents: Resident[];

@@ -4,7 +4,8 @@ import { cellOf } from '../src/sim/residents.ts';
 import { queueCommand, runTicks, step } from '../src/sim/step.ts';
 import { killResident } from '../src/sim/fate.ts';
 import { Act, Kind, TICKS_PER_DAY, TICKS_PER_HOUR, type Command, type World } from '../src/sim/types.ts';
-import { HOUSE_COST, houseStep } from '../src/sim/city.ts';
+import { HOUSE_COST, houseStep, PUBLICS, RENOVATE_COST, renovateStep } from '../src/sim/city.ts';
+import { HOUSE_VARIANTS } from '../src/sim/era.ts';
 import { aliveCount } from '../src/sim/fate.ts';
 import { createWorld, HOUSE_COUNT, MAX_HOUSES, MAX_POP, PER_HOUSE } from '../src/sim/world.ts';
 
@@ -358,6 +359,87 @@ describe('第 6 階段：人口上限 402 與城市擴建', () => {
     const b = richWorld(65); runTicks(b, TICKS_PER_HOUR * 9);
     expect(b.lots[0].started).toBe(true);
     const c = deserialize(serialize(b)); runTicks(c, TICKS_PER_DAY * 3 - TICKS_PER_HOUR * 9);
+    expect(hashWorld(c)).toBe(hashWorld(a));
+  });
+});
+
+describe('第 6-2 段：換時代改建、公共建築、道路鋪面', () => {
+  const richWorld = (seed: number, food = 20000, wood = 5000) => {
+    const w = createWorld(seed); w.granary.food = food; w.initialFood = food; w.wood = wood; w.initialWood = wood; return w;
+  };
+
+  it('開局房子都是石器樣式，樣式編號在該時代的種類數以內', () => {
+    const w = createWorld(71);
+    expect(w.houses.every(h => h.style === 0 && h.renov === -1 && h.variant >= 0 && h.variant < HOUSE_VARIANTS[0])).toBe(true);
+    expect(new Set(w.houses.map(h => h.variant)).size).toBeGreaterThan(1);
+  });
+
+  it('進入新時代後由編號小的房子開始一次改建一間；柴火帳平衡、沒有人站在建築裡', () => {
+    const w = richWorld(72);
+    w.era = 1;
+    for (let t = 0; t < TICKS_PER_DAY * 2; t++) {
+      step(w);
+      expect(w.houses.filter(h => h.renov >= 0).length).toBeLessThanOrEqual(1);
+      const hauling = w.residents.reduce((s, r) => s + (r.loadKind === 1 ? r.load : 0), 0);
+      expect(w.initialWood + w.stats.woodCut).toBe(w.wood + w.stats.woodUsed + hauling);
+      for (const r of w.residents) if (r.alive) expect(w.kind[cellOf(r)] === Kind.Building || w.kind[cellOf(r)] === Kind.Wall).toBe(false);
+    }
+    const done = w.houses.filter(h => h.style === 1);
+    expect(done.length).toBeGreaterThan(2);
+    expect(w.houses[0].style).toBe(1); // 由內往外：第 0 間（離廣場最近）先改
+    expect(done.every(h => h.variant < HOUSE_VARIANTS[1])).toBe(true);
+    expect(w.events.some(e => e.kind === 'renovate-plan' && e.cause === w.eraEvent)).toBe(true);
+  });
+
+  it('改建前兩個工時是拆除，不用柴', () => {
+    // 直接呼叫一個工時的效果：跑 tick 的話，砍柴的人會把柴送回來，測不出「沒柴」的情況
+    const w = richWorld(73);
+    w.era = 1; w.wood = 0; w.initialWood = 0;
+    const h = w.houses[0], who = w.residents[0];
+    h.renov = 0;
+    renovateStep(w, 0, who); renovateStep(w, 0, who);
+    expect(h.renov).toBe(2);
+    expect(w.stats.woodUsed).toBe(0);
+    renovateStep(w, 0, who);
+    expect(h.renov).toBe(2); // 拆完了，沒柴就停在這裡
+    w.wood = 3;
+    renovateStep(w, 0, who);
+    expect(h.renov).toBe(3);
+    expect(w.stats.woodUsed).toBe(3);
+    for (let n = 3; n < RENOVATE_COST; n++) { w.wood = 3; renovateStep(w, 0, who); }
+    expect(h.renov).toBe(-1);
+    expect(h.style).toBe(1);
+  });
+
+  it('人口與時代到了才蓋公共建築：學校、市集；工業時代人口 300 以上再蓋診所', () => {
+    const w = richWorld(74, 1_000_000, 100000);
+    w.era = 1;
+    w.lots.forEach((l, k) => { l.started = true; for (let n = 0; n < HOUSE_COST; n++) houseStep(w, k, w.residents[0]); });
+    runTicks(w, TICKS_PER_DAY * 30);
+    const built = w.publics.filter(p => p.built).map(p => PUBLICS[p.type].name);
+    expect(built).toContain('學校');
+    expect(aliveCount(w) < PUBLICS[1].pop || built.includes('市集')).toBe(true);
+    expect(built).not.toContain('診所'); // 還在農耕時代
+    expect(w.events.some(e => e.kind === 'public-built')).toBe(true);
+  });
+
+  it('常走的路依時代鋪路：農耕碎石，現代升級成柏油，年表各記一筆', () => {
+    const w = createWorld(75);
+    const cell = w.houses[0].door;
+    w.era = 1; w.foot[cell] = 3900;
+    runTicks(w, TICKS_PER_DAY);
+    expect(w.paved[cell]).toBe(1);
+    w.era = 3;
+    runTicks(w, TICKS_PER_DAY);
+    expect(w.paved[cell]).toBe(3);
+    expect(w.events.filter(e => e.kind === 'pave').length).toBe(2);
+  });
+
+  it('改建中存讀檔後繼續跑，結果和一路跑到底相同', () => {
+    const a = richWorld(76); a.era = 2; runTicks(a, TICKS_PER_DAY * 2);
+    const b = richWorld(76); b.era = 2; runTicks(b, TICKS_PER_HOUR * 10);
+    expect(b.houses.some(h => h.renov >= 0)).toBe(true);
+    const c = deserialize(serialize(b)); runTicks(c, TICKS_PER_DAY * 2 - TICKS_PER_HOUR * 10);
     expect(hashWorld(c)).toBe(hashWorld(a));
   });
 });

@@ -134,7 +134,7 @@ function updatePanels(s: Snapshot): void {
   $('eraSub').textContent = s.techNeed ? `研究 ${s.tech} / ${s.techNeed}（${pct}%）｜上班 ${s.workers} 人` : `最後一個時代｜上班 ${s.workers} 人`;
   $<HTMLMeterElement>('techBar').value = pct;
   $('sites').textContent = s.buildings.filter(b => b.era <= s.era).map(b => b.built ? `${b.name} ✓` : `${b.name} 施工 ${b.progress}/${b.cost}`).join('｜');
-  $('society').textContent = `人口 ${s.population}（出生 ${s.births}、過世 ${s.deaths}）｜房子 ${s.houses}/${MAX_HOUSES}｜汙染 ${s.pollution}｜緊張度 ${s.tension}｜溫度 ${s.temp > 0 ? '+' : ''}${s.temp}°C${s.statues.length ? `｜雕像：${s.statues.join('、')}` : ''}`;
+  $('society').textContent = `人口 ${s.population}（出生 ${s.births}、過世 ${s.deaths}）｜房子 ${s.houses.length}/${MAX_HOUSES}${s.publics.some(p => p.built) ? `｜公共建築：${s.publics.filter(p => p.built).map(p => p.name).join('、')}` : ''}｜汙染 ${s.pollution}｜緊張度 ${s.tension}｜溫度 ${s.temp > 0 ? '+' : ''}${s.temp}°C${s.statues.length ? `｜雕像：${s.statues.join('、')}` : ''}`;
   // 事件卡依時代解鎖：敵國來襲要現代時代、外星人要太空時代；已有外敵或已經結束時都不能再按
   document.querySelectorAll<HTMLButtonElement>('[data-cmd]').forEach(b => {
     const need = b.dataset.cmd === 'enemy' ? 3 : b.dataset.cmd === 'alien' ? 4 : 0;

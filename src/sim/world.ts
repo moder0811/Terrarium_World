@@ -1,9 +1,9 @@
 import { POND_LEVEL } from './env.ts';
-import { assignStaff, BUILDINGS } from './era.ts';
+import { assignStaff, BUILDINGS, houseVariant } from './era.ts';
 import { hash2, rndRange, rndInt } from './rng.ts';
 import {
   Act, AREA_NAMES, CELLS, CROP_RIPE, FP, GRID, Kind, RADIUS, RULES_VERSION, START_TICK,
-  type Building, type House, type Lot, type Resident, type World,
+  type Building, type House, type Lot, type Public, type Resident, type World,
 } from './types.ts';
 
 // 格子座標與索引互轉。索引 = y * GRID + x。
@@ -44,6 +44,7 @@ export const PER_HOUSE = 6;
 // 第 6 階段：人口上限由 204 提高到 402。開局仍是 34 戶 204 人，其餘 33 間是預留建地，人口成長時才蓋。
 export const MAX_HOUSES = 67;
 export const MAX_POP = MAX_HOUSES * PER_HOUSE;
+export const PUBLIC_COUNT = 3;   // 公共建築：學校、市集、診所（規則表在 city.ts）
 // 廣場、穀倉的位置（格座標；建築是 2×2 格，座標是左上角）。都在東邊高台上；房子依離廣場的遠近自動排。
 const PLAZA_POS: [number, number] = [60, 48];
 const GRANARY_POS: [number, number] = [62, 40];
@@ -115,7 +116,7 @@ export function createWorld(seed: number): World {
   spots.sort((a, b) => a[0] - b[0] || a[2] - b[2] || a[1] - b[1]);
   const houses: House[] = spots.slice(0, HOUSE_COUNT).map(([, x, y]) => {
     occupy(x, y);
-    return { cell: idx(x, y), door: doorOf(x, y), water: 20 };
+    return { cell: idx(x, y), door: doorOf(x, y), water: 20, style: 0, variant: houseVariant(idx(x, y), 0, seed), renov: -1 };
   });
   // 工作場所的地基：接在房子後面，依序挑離廣場最近的空位（開局就預留、不能走，蓋好之前畫成空地）。
   // 跳過貼著別人家門口的位置，免得把門堵住。第 0 棟（工具棚）開局就蓋好了。
@@ -128,6 +129,16 @@ export function createWorld(seed: number): World {
     occupy(x, y);
     const t = buildings.length;
     buildings.push({ type: t, cell: idx(x, y), door, progress: 0, built: t === 0 });
+  }
+  // 公共建築的地基（第 6-2 段）：排在工作場所之後、民房建地之前，離廣場比較近。
+  const publics: Public[] = [];
+  for (const [, x, y] of spots.slice(HOUSE_COUNT)) {
+    if (publics.length === PUBLIC_COUNT) break;
+    if (![0, 1, 2, 3].every(k => free(x + (k & 1), y + (k >> 1)))) continue;
+    const door = doorOf(x, y);
+    if (!free(cx(door), cy(door))) continue;
+    occupy(x, y);
+    publics.push({ type: publics.length, cell: idx(x, y), door, started: false, progress: 0, built: false });
   }
   // 民房建地：工作場所之後，再依離廣場的遠近預留 MAX_HOUSES - HOUSE_COUNT 塊（離廣場越近越先蓋，城市由內往外長）。
   // 和工作場所一樣開局就占住，路線從第一天起就固定，之後動工不會把走在上面的人關進牆裡。
@@ -175,11 +186,11 @@ export function createWorld(seed: number): World {
 
   const world: World = {
     version: RULES_VERSION, seed, tick: START_TICK, rngWorld, rngAi,
-    h, w, m, kind, area, crop, flood, foot, houses, lots, granary, plaza, residents,
+    h, w, m, kind, area, crop, flood, foot, houses, lots, publics, paved: new Uint8Array(CELLS), granary, plaza, residents,
     jobs: [], nextJobId: 1,
     storm: { until: -1, mmPerHour: 0, total: 0, event: -1 },
     areas: AREA_NAMES.map(() => ({ flooding: false, floodEvent: -1, deadThisFlood: 0, lostThisFlood: 0 })),
-    stats: { harvested: 0, delivered: 0, eaten: 0, lost: AREA_NAMES.map(() => 0), dayDelivered: 0, dayEaten: 0, woodCut: 0, woodUsed: 0, waterFetched: 0, ditches: 0, techTotal: 0, deaths: 0, births: 0, foodDropped: 0, woodDropped: 0 },
+    stats: { harvested: 0, delivered: 0, eaten: 0, lost: AREA_NAMES.map(() => 0), dayDelivered: 0, dayEaten: 0, woodCut: 0, woodUsed: 0, waterFetched: 0, ditches: 0, techTotal: 0, deaths: 0, births: 0, foodDropped: 0, woodDropped: 0, paved: 0 },
     events: [], nextEventId: 1, lastStormEvent: -1, lastLossEvent: -1, fleeLogged: -1,
     pending: [], cmdLog: [], initialFood: granary.food,
     wood: 120, initialWood: 120, tree, tended: new Int32Array(CELLS), well, woodpile, ditchPlan, woodOut: false,

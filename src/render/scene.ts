@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { HOUSE_STYLE, Workplaces } from './buildings.ts';
+import { Houses } from './houses.ts';
 import { FateFx } from './fate.ts';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -54,6 +55,7 @@ export class Stage {
   village!: Village;
   forest!: Forest;
   workplaces!: Workplaces;
+  houses!: Houses;          // 民房、建地、公共建築（第 6-2 段）
   fate!: FateFx;
   people!: People;
   rain = new Rain();
@@ -140,11 +142,12 @@ export class Stage {
     this.terrain = new Terrain(map);
     this.village = new Village(map, this.terrain);
     this.forest = new Forest(map, this.terrain);
-    this.workplaces = new Workplaces(this.terrain, this.village.windows, () => this.village.houseModel());
+    this.workplaces = new Workplaces(this.terrain, this.village.windows);
+    this.houses = new Houses(this.terrain, this.village.windows);
     this.fate = new FateFx(this.terrain, map.plaza);
     this.people = new People(first.residents, map.h, map.plaza);
     this.snow = new Snow((x, z) => this.groundAt(x, z));
-    this.world.add(this.terrain.group, this.village.group, this.workplaces.group, this.fate.group, this.forest.group, this.people.group, this.rain.mesh, this.snow.points);
+    this.world.add(this.terrain.group, this.village.group, this.houses.group, this.workplaces.group, this.fate.group, this.forest.group, this.people.group, this.rain.mesh, this.snow.points);
     this.terrain.update(first); this.forest.update(first.tree);
   }
 
@@ -206,6 +209,7 @@ export class Stage {
     this.village.setWood(cur.wood);
     this.village.setEra(cur.era, HOUSE_STYLE[cur.era]);
     this.workplaces.update(cur); this.workplaces.animate(time);
+    this.houses.update(cur, performance.now());
     this.fate.update(cur, time);
     const camYaw = Math.atan2(this.camera.position.x - this.controls.target.x, this.camera.position.z - this.controls.target.z);
     this.people.update(prev, cur, alpha, dt, time, camYaw, fast);

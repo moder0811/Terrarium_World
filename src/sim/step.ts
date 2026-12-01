@@ -1,5 +1,5 @@
 import { addEvent, flowWater, hourlyEnvironment, useWood } from './env.ts';
-import { dailyCity, planHouses } from './city.ts';
+import { dailyCity, planHouses, planPublics, planRenovation, schoolHour } from './city.ts';
 import { burnFuel, checkEra, eraOf } from './era.ts';
 import { applyFateCommand, dailyLife, hourlyFate } from './fate.ts';
 import { postJobs, postTendJobs, shakeResidents, updateResidents } from './residents.ts';
@@ -34,7 +34,7 @@ export function step(world: World): void {
   if (world.tick % FLOW_STEP === 0) flowWater(world);
   // [舊代碼備查 2026-12-01] 48×48 時每 10 分鐘算一次就夠；改成 96×96 後格子變一半，同樣頻率下高台田也會積水。
   // if (world.tick % SLOW_STEP === 0) flowWater(world);
-  if (world.tick % TICKS_PER_HOUR === 0) { hourlyEnvironment(world); postJobs(world); postTendJobs(world); burnFire(world); burnFuel(world); checkEra(world); hourlyFate(world); planHouses(world); }
+  if (world.tick % TICKS_PER_HOUR === 0) { hourlyEnvironment(world); postJobs(world); postTendJobs(world); burnFire(world); burnFuel(world); checkEra(world); hourlyFate(world); planHouses(world); planRenovation(world); planPublics(world); schoolHour(world); }
   if (world.tick === world.storm.until) {
     addEvent(world, 'storm-end', `雨停了，這場雨共下了 ${world.storm.total} 毫米。`, world.storm.event);
   }

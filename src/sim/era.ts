@@ -45,6 +45,10 @@ export const BUILDINGS: BuildingDef[] = [
   { name: '研究所', era: 3, staff: 30, rate: 3, cost: 80, fuel: 0 },
   { name: '發射台', era: 4, staff: 20, rate: 3, cost: 120, fuel: 0 },
 ];
+// 每個時代的民房有幾種樣式（第 6-2 段）。畫面依 [時代][樣式] 查模型表；模擬只記編號。
+export const HOUSE_VARIANTS = [3, 3, 4, 3, 3];
+// houseVariant：某間房子在某個時代蓋成第幾種樣式。用格子位置、時代與種子的雜湊決定，同一個世界每次都一樣，鄰居之間又不會整排相同。
+export const houseVariant = (cell: number, era: number, seed: number) => hash2(cell, era + 11, seed) % HOUSE_VARIANTS[era];
 export const BUILD_WOOD = 3;
 const MIN_FOOD_TO_ADVANCE = 200; // 正在鬧饑荒的時候，沒有餘力把新發明推廣開來
 

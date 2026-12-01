@@ -52,6 +52,8 @@ const C = {
   path: new THREE.Color('#9a7f5c'), plaza: new THREE.Color('#8c8478'), pondBed: new THREE.Color('#4a4636'),
   mud: new THREE.Color('#57432c'), ditch: new THREE.Color('#3a2a1a'),
 };
+// 道路鋪面（第 6-2 段）：索引對應模擬的 paved 等級 1 碎石、2 石板、3 柏油
+const PAVE_C = [new THREE.Color(), new THREE.Color('#a79d8a'), new THREE.Color('#8f8a82'), new THREE.Color('#4a4b4f')];
 
 const TUFTS = 3; // 每格 3 叢（一格只有 0.5×0.5，比舊版每格 5 叢的密度還高一點）
 
@@ -172,6 +174,7 @@ export class Terrain {
     const wet = Math.min(1, Math.max(0, (s.m[i] - 35) / 65));
     if (k === Kind.Field) out.copy(C.soil).lerp(C.soilWet, wet);
     else if (s.h[i] < this.origH[i] - 100) out.copy(C.ditch); // 比原始地面低 10 公分以上 = 挖過的排水溝
+    else if (s.paved[i] > 0) { out.copy(PAVE_C[s.paved[i]]); if (s.w[i] > 5) out.lerp(C.mud, 0.3); } // 鋪過的路（廣場也會鋪）
     else if (k === Kind.Plaza) out.copy(C.plaza);
     else if (k === Kind.Pond) out.copy(C.pondBed);
     else {
