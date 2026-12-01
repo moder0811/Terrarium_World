@@ -3,12 +3,12 @@
 // 地圖、路網、建築每局固定（見 mapgen.ts、town.ts），存檔只存居民與時間，讀檔時用程式重建靜態資料。
 import { hash2, rndInt, rndRange } from '../../sim/rng.ts';
 import type { Rng } from '../../sim/types.ts';
-import { FP, MAP_W, POP, RULES_VERSION, START_TICK, TICKS_PER_DAY, TICKS_PER_HOUR, WALK_FP } from './consts.ts';
-import { DISTRICTS } from './layout.ts';
+import { DAYS_PER_YEAR, FP, MAP_W, POP, RULES_VERSION, START_TICK, TICKS_PER_DAY, TICKS_PER_HOUR, WALK_FP } from './consts.ts';
+import { DISTRICTS, LANDMARKS } from './layout.ts';
 import { generateMap, type TaipeiMap } from './mapgen.ts';
 import { buildGraph, RouteCache, type RoadGraph } from './roads.ts';
 import { buildTown, siteCenter, Use, type Town } from './town.ts';
-import { cityDay, cityInit } from './city.ts';
+import { cityDay, cityInit, yearOf } from './city.ts';
 
 // 居民行動（as const 物件代替 enum）
 export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4 } as const;
@@ -47,7 +47,7 @@ export interface World {
 }
 
 // 靜態資料：地圖、路網、建築、路線快取。每個執行緒只建一次（約 0.3 秒）。
-export interface Static { map: TaipeiMap; graph: RoadGraph; town: Town; cache: RouteCache; schools: number[] }
+export interface Static { map: TaipeiMap; graph: RoadGraph; town: Town; cache: RouteCache; schools: number[]; landmarks: Record<string, number> }
 let STATIC: Static | null = null;
 
 // getStatic：取得（必要時建立）靜態資料。
@@ -57,7 +57,9 @@ export function getStatic(): Static {
   const graph = buildGraph(map);
   const town = buildTown(map, graph);
   const schools = DISTRICTS.map((_, d) => town.sites.findIndex(s => s.district === d && s.use === Use.School));
-  STATIC = { map, graph, town, cache: new RouteCache(graph), schools };
+  // 地標的建築編號（依 LANDMARKS 的 key 查）
+  const landmarks = Object.fromEntries(LANDMARKS.map((lm, k) => [lm.key, town.sites.findIndex(s => s.lm === k)]));
+  STATIC = { map, graph, town, cache: new RouteCache(graph), schools, landmarks };
   return STATIC;
 }
 
@@ -200,10 +202,33 @@ function decide(st: Static, w: World, p: Person): void {
   } else if (best === sLeisure) {
     // 逛街地點：常去的店、離家近的另外兩間店之一，或學校前的空地（每天依雜湊換，不耗亂數流）
     // [舊代碼備查 2026-12-01] 原本三分之二去學校：整區的人擠到同一所學校前，畫面上圍成一個大圓圈
-    const r3 = hash2(p.id, day, 99) % 4;
-    const pick = r3 === 0 ? st.schools[st.town.sites[p.home].district] : r3 === 1 ? p.market : p.shops[r3 - 2] ?? p.market;
+    const pick = pickLeisure(st, w, p, day, tod, dayOff);
     go(p, pick >= 0 ? pick : p.market, Act.Leisure, Math.min(w.tick + H + rndInt(w.rng, H), base + p.bed));
   } else go(p, p.home, Act.Idle, w.tick + H / 2 + rndInt(w.rng, H / 2));
+}
+
+// pickLeisure：逛街去哪裡（T3 加入地標）。每個候選地點有權重，依時段、季節、年份、住哪一區決定；
+// 用雜湊在權重裡抽一個（每人每天每 16 tick 一個固定結果，不耗亂數流，確定性不變）。
+//   夜市：晚上 6–11 點，士林、天母的人特別愛去      廟：清晨與傍晚，長輩與持家的人
+//   海水浴場：夏天白天                              擎天崗、小油坑：白天、放假或長輩
+//   台大：白天，大安的人                            101：2004 年完工後的白天到晚上
+//   其他：常去的店、附近兩間店、學校前的空地（T1 原本的選項）
+function pickLeisure(st: Static, w: World, p: Person, day: number, tod: number, dayOff: boolean): number {
+  const L = st.landmarks, year = yearOf(w.tick), season = ((day % DAYS_PER_YEAR) / 6) | 0, hr = tod / H;
+  const dkey = DISTRICTS[st.town.sites[p.home].district].key, free = dayOff || p.role === Role.Elder;
+  const cand: [number, number][] = [
+    [p.market, 3], [p.shops[0] ?? p.market, 2], [p.shops[1] ?? p.market, 2], [st.schools[st.town.sites[p.home].district], 2],
+  ];
+  if (hr >= 18 && hr < 23) cand.push([L.temple, dkey === 'shilin' || dkey === 'tianmu' ? 8 : 3]);
+  if ((hr >= 6 && hr < 9) || (hr >= 17 && hr < 19)) cand.push([L.temple, p.role === Role.Elder || p.role === Role.Homemaker ? 4 : 1]);
+  if (season === 1 && hr >= 9 && hr < 17) cand.push([L.beach, dkey === 'village' ? 6 : 3]);
+  if (free && hr >= 8 && hr < 16) cand.push([L.qingtiangang, 2], [L.xiaoyoukeng, 2]);
+  if (hr >= 9 && hr < 17) cand.push([L.ntu, dkey === 'daan' ? 3 : 1]);
+  if (year >= LANDMARKS[st.town.sites[L.tower101].lm!].open && hr >= 10 && hr < 22) cand.push([L.tower101, 3]);
+  const valid = cand.filter(c => c[0] >= 0);
+  let r = hash2(p.id, day, tod >> 4) % valid.reduce((s, c) => s + c[1], 0);
+  for (const [site, wgt] of valid) { if (r < wgt) return site; r -= wgt; }
+  return p.market;
 }
 
 // step：模擬往前推進 1 個 tick。

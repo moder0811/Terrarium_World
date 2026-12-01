@@ -99,6 +99,12 @@ export const ROADS: Road[] = [
   { name: '陽金公路', w: 3, pts: [[150, 145], [135, 125], [120, 105], [102, 85], [93, 65], [80, 52]] },
   { name: '竹子湖路', w: 3, pts: [[120, 105], [100, 82]] },
   { name: '擎天崗步道', w: 3, pts: [[198, 100], [210, 75], [215, 50], [220, 42]] },
+  // 補路（T3 測試抓到繞路過遠）：天母往南接士林大街、大安西緣南北向
+  { name: '天母西路', w: 3, pts: [[62, 172], [60, 201]] },
+  { name: '西緣路', w: 3, pts: [[15, 249], [15, 315]] },
+  // T3 地標的聯外道路
+  { name: '椰林大道', w: 4, pts: [[80, 364], [128, 364]] },
+  { name: '小油坑支線', w: 3, pts: [[111, 95], [133, 79]] },
   { name: '北海岸公路', w: 3, pts: [[0, 41], [30, 47], [58, 55], [100, 52], [130, 45], [173, 43], [205, 43], [235, 43], [255, 41]] },
 ];
 
@@ -110,3 +116,16 @@ export const CANAL_COVER_YEAR = 1970;     // 瑠公圳加蓋（起飛年代）�
 export const RIVER_CUT_YEAR = 1991;       // 基隆河截彎取直
 export const MRT_YEAR = 1996;             // 木柵線高架通車（沿復興路）
 export const MRT_LINE: Pt[] = [[165, 250], [165, 383]];
+
+// ===== 第一批地標（T3，SPEC 第 5 節）=====
+// rect 是地標佔的格子範圍 [x0, y0, x1, y1]（含 x0、y0，不含 x1、y1）。from：哪一年開始有（101 是動工年），open：哪一年開放參觀。
+// 地標的格子在切地塊之前先保留，不會蓋民房；居民依時段、季節去逛（world.ts 的 pickLeisure）。
+export interface Landmark { key: string; name: string; rect: [number, number, number, number]; from: number; open: number }
+export const LANDMARKS: Landmark[] = [
+  { key: 'tower101', name: '101', rect: [228, 280, 236, 288], from: 1999, open: 2004 },
+  { key: 'temple', name: '慈諴宮與士林夜市', rect: [128, 204, 134, 210], from: 1945, open: 1945 },
+  { key: 'ntu', name: '台大椰林大道與傅鐘', rect: [96, 352, 126, 376], from: 1945, open: 1945 },
+  { key: 'qingtiangang', name: '擎天崗', rect: [188, 92, 208, 104], from: 1945, open: 1945 },
+  { key: 'xiaoyoukeng', name: '小油坑', rect: [130, 70, 138, 78], from: 1945, open: 1945 },
+  { key: 'beach', name: '海水浴場', rect: [140, 38, 166, 42], from: 1945, open: 1945 },
+];

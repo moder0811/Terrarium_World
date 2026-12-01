@@ -51,7 +51,7 @@ export function cityInit(st: Static): { style: number[]; floors: number[]; renov
 // 開工順序：依地塊編號的雜湊排一次（每局一樣），每天從頭找還沒輪到的。田地不是建築，不改建。
 let ORDER: number[] | null = null;
 function order(st: Static): number[] {
-  if (!ORDER) ORDER = st.town.sites.map((_, i) => i).filter(i => st.town.sites[i].use !== Use.Field)
+  if (!ORDER) ORDER = st.town.sites.map((_, i) => i).filter(i => st.town.sites[i].use !== Use.Field && st.town.sites[i].use !== Use.Landmark)
     .sort((a, b) => hash2(a, 0, 51) % 1000 - hash2(b, 0, 51) % 1000 || a - b);
   return ORDER;
 }
@@ -63,13 +63,14 @@ export function cityDay(st: Static, w: World): boolean {
   w.era = era;
   // 1. 完工：鷹架拆掉，換成當下年代的樣式與層數
   for (let i = 0; i < sites.length; i++) {
+    if (sites[i].use === Use.Landmark) continue;   // 地標不參加改建（有自己的年份，見 LANDMARKS）
     if (w.renov[i] && w.renov[i] <= w.tick) { w.style[i] = era; w.floors[i] = floorsFor(era, sites[i]); w.renov[i] = 0; changed = true; }
   }
   // 2. 眷村變公園（1994）：矩形裡的房子拆除，住在裡面的人搬到大安最近的一間還在的住家
   if (year >= PARK_YEAR && !w.parkDone) {
     w.parkDone = true; changed = true;
     const gone = new Set<number>();
-    sites.forEach((s, i) => { if (s.use !== Use.Field && w.style[i] !== STYLE_NONE && inPoly(s.x, s.y, PARK_RECT)) { w.style[i] = STYLE_GONE; w.renov[i] = 0; gone.add(i); } });
+    sites.forEach((s, i) => { if (s.use !== Use.Field && s.use !== Use.Landmark && w.style[i] !== STYLE_NONE && inPoly(s.x, s.y, PARK_RECT)) { w.style[i] = STYLE_GONE; w.renov[i] = 0; gone.add(i); } });
     for (const p of w.people) {
       if (!gone.has(p.home)) continue;
       const h = sites[p.home];

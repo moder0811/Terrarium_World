@@ -17,6 +17,8 @@ import { CELL_M, FP } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, Use, type Town } from '../sim/town.ts';
 import { Act, Role, SNAP_STRIDE } from '../sim/world.ts';
+import { LANDMARKS } from '../sim/layout.ts';
+import { lmCenter } from './landmarks.ts';
 import { heightAt } from './terrain.ts';
 import { siteMatrix } from './town.ts';
 
@@ -83,6 +85,7 @@ export class People {
   private poses = new Map<number, Pose>();   // 上一幀每個人的站位（跟拍用）
   visible = 0; nearCount = 0; midCount = 0;   // 這一幀各級畫了幾個人（效能面板用）
   era = 0;                                     // 目前年代（決定衣服配色）
+  hour = 12;                                   // 目前遊戲鐘點（夜市站位用，Stage 每幀設定）
   private midShirt: THREE.InstancedMesh[] = []; private midPants: THREE.InstancedMesh[] = [];
   private col2 = new THREE.Color();
 
@@ -164,12 +167,14 @@ export class People {
       groups.get(site)!.push(k);
     }
     const out = new Map<number, Pose>();
-    const put = (k: number, x: number, z: number, heading: number, clip: Clip) => out.set(k, { x, y: heightAt(this.map, x, z), z, heading, clip, speed: 0 });
+    // dy：在地面高度上再加多少（101 商場地坪、小油坑木棧道、泡在海裡的負值）
+    const put = (k: number, x: number, z: number, heading: number, clip: Clip, dy = 0) => out.set(k, { x, y: heightAt(this.map, x, z) + dy, z, heading, clip, speed: 0 });
     for (const [site, list] of groups) {
       const a = this.anchors[site], use = this.town.sites[site].use;
       const fx = a.x + a.dx * (a.depth / 2), fz = a.z + a.dz * (a.depth / 2);   // 正面牆的中心
       const workers = list.filter(k => cur[k * SNAP_STRIDE + 2] === Act.Work);
       const guests = list.filter(k => cur[k * SNAP_STRIDE + 2] !== Act.Work);
+      if (use === Use.Landmark) { this.stageLandmark(site, list, put, now); continue; }
       if (use === Use.Field) {
         // 下田：在田格附近散開，每人位置與面向由編號雜湊決定（不會每幀亂跳）
         for (const k of workers) {
@@ -205,6 +210,51 @@ export class People {
       }
     }
     return out;
+  }
+
+  // stageLandmark：地標的站位（T3）。每人的位置由編號雜湊決定，同一個人每幀站同一處。
+  private stageLandmark(site: number, list: number[], put: (k: number, x: number, z: number, h: number, clip: Clip, dy?: number) => void, now: number): void {
+    const lm = LANDMARKS[this.town.sites[site].lm!], [x0, y0, x1, y1] = lm.rect, C = CELL_M;
+    const c = lmCenter(this.map, lm);
+    const r = (k: number, salt: number) => (hash2(k, site, salt) % 1000) / 1000;   // 0..1 的固定亂數
+    list.forEach((k, i) => {
+      const talk = (Math.floor(now / 3500) + i) % 5 === 0 ? 'talk' : 'idle';
+      switch (lm.key) {
+        case 'temple':
+          if (this.hour >= 17.5 || this.hour < 0.5) {
+            // 夜市：沿士林大街兩側的攤位，面向攤子
+            const side = i % 2 ? 1 : -1, x = (112 + r(k, 1) * 26) * C, z = 202 * C + side * 6;
+            put(k, x, z, side > 0 ? 0 : Math.PI, talk);
+          } else if (i % 3 === 0) {
+            // 正殿裡參拜（剖面時看得到）：廟轉了 180°，所以區域座標的神桌方向在世界的 +Z
+            put(k, c.x + (r(k, 2) - 0.5) * 10, c.z + 3 + r(k, 3) * 4, 0, 'idle');
+          } else {
+            put(k, c.x + (r(k, 2) - 0.5) * 14, c.z - 3 - r(k, 3) * 6, 0, talk);   // 廟埕
+          }
+          break;
+        case 'tower101':   // 商場裙樓裡逛街（剖面時看得到）
+          put(k, c.x + (r(k, 1) - 0.5) * 24, c.z + (r(k, 2) - 0.5) * 24, r(k, 3) * 6.28, talk, 0.25);
+          break;
+        case 'ntu': {
+          const zRoad = 364 * C + C / 2;
+          if (i % 3 === 0) {   // 圖書館裡看書（剖面時看得到）
+            const lx = (x1 - 4) * C;
+            put(k, lx + (r(k, 1) - 0.5) * 14, zRoad + (r(k, 2) - 0.5) * 18, r(k, 3) * 6.28, 'sit');
+          } else put(k, (x0 + r(k, 1) * (x1 - x0)) * C, zRoad + (i % 2 ? 6 : -6), (i % 2 ? Math.PI : 0) + (r(k, 2) - 0.5), talk);
+          break;
+        }
+        case 'qingtiangang':
+          put(k, (x0 + 1 + r(k, 1) * (x1 - x0 - 2)) * C, (y0 + 1 + r(k, 2) * (y1 - y0 - 2)) * C, r(k, 3) * 6.28, i % 4 === 0 ? 'sit' : talk);
+          break;
+        case 'xiaoyoukeng':   // 站在觀景木棧道上，面向噴氣孔
+          put(k, c.x + (r(k, 1) - 0.5) * 12, c.z + 13 + (r(k, 2) - 0.5), Math.PI, talk, 0.85);
+          break;
+        case 'beach':
+          if (i % 2) put(k, (x0 + r(k, 1) * (x1 - x0)) * C, (y0 + 0.6 + r(k, 2) * 2.4) * C, r(k, 3) * 6.28, i % 4 === 1 ? 'sit' : talk);
+          else put(k, (x0 + r(k, 1) * (x1 - x0)) * C, (y0 - 2 - r(k, 2) * 3) * C, r(k, 3) * 6.28, 'idle', -1.1 - heightAt(this.map, (x0 + r(k, 1) * (x1 - x0)) * C, (y0 - 2 - r(k, 2) * 3) * C));   // 泡在海裡，只露出上半身
+          break;
+      }
+    });
   }
 
   // update：用前後兩張快照內插出現在的位置，再依距離分配到三級。a 是 0..1 的內插比例；interval 是快照間隔（毫秒）。

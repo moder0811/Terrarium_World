@@ -2,14 +2,14 @@
 // 和地圖一樣每局固定，不吃種子（台北的街道不會因為換種子就重排）；居民住哪一戶才由種子決定。
 import { hash2 } from '../../sim/rng.ts';
 import { CELLS, Land, MAP_H, MAP_W } from './consts.ts';
-import { DISTRICTS } from './layout.ts';
+import { DISTRICTS, LANDMARKS } from './layout.ts';
 import type { TaipeiMap } from './mapgen.ts';
 import { componentOfCell, type RoadGraph } from './roads.ts';
 
 // 建築用途：住家、店家（市場、柑仔店）、工坊、學校、田地（沒有房子，只是一塊工作地點）
-export const Use = { House: 0, Shop: 1, Workshop: 2, School: 3, Field: 4 } as const;
+export const Use = { House: 0, Shop: 1, Workshop: 2, School: 3, Field: 4, Landmark: 5 } as const;
 export type UseId = (typeof Use)[keyof typeof Use];
-export const USE_NAMES = ['住家', '店家', '工坊', '學校', '田'] as const;
+export const USE_NAMES = ['住家', '店家', '工坊', '學校', '田', '地標'] as const;
 
 export interface Site {
   x: number; y: number;   // 左上角格子
@@ -21,6 +21,7 @@ export interface Site {
   face: Face;             // 正面朝哪個方向（畫面用：門、騎樓、招牌都在正面）
   row: boolean;           // 是不是街屋列裡的一間（1 × 3 格、左右緊貼）
   era0: number;           // 第幾個年代才蓋（0 = 1945 開局就有；1–4 是聚落往外長的地塊，T2）
+  lm?: number;            // 地標編號（LANDMARKS 的索引，T3）；一般建築沒有
 }
 
 // 方位：S 朝南（格子 y 增加的方向）、N 朝北、E 朝東（x 增加）、W 朝西
@@ -56,6 +57,17 @@ export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
   const sites: Site[] = [];
   const taken = new Uint8Array(CELLS);
   const growth: Site[] = [];   // 之後年代才蓋的地塊
+  // 地標（T3）：先保留格子，切地塊時不會蓋民房；廟與 101 的地面標成建築，台大校園是草地（公園色）
+  for (const lm of LANDMARKS) {
+    const [x0, y0, x1, y1] = lm.rect;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = y * MAP_W + x;
+      taken[i] = 1;
+      if (map.land[i] === Land.Road || map.land[i] === Land.Sea || map.land[i] === Land.Beach || map.land[i] === Land.River) continue;
+      if (lm.key === 'temple' || lm.key === 'tower101') map.land[i] = Land.Building;
+      else if (lm.key === 'ntu') map.land[i] = Land.Park;
+    }
+  }
 
   const isRoad = (x: number, y: number) => x >= 0 && x < MAP_W && y >= 0 && y < MAP_H && map.land[y * MAP_W + x] === Land.Road;
   DISTRICTS.forEach((ds, d) => {
@@ -161,7 +173,18 @@ export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
     });
     sites.push({ x, y, w: 1, d: 1, floors: 0, use: Use.Field, district: dn, door, face: Face.S, row: false, era0: 0 });
   }
-  return { sites: sites.concat(growth) };
+  // 地標排在最後（開局建築、之後年代的地塊的編號都不變）
+  const marks: Site[] = LANDMARKS.map((lm, k) => {
+    const [x0, y0, x1, y1] = lm.rect;
+    const door = findDoor(map, g, (x0 + x1) >> 1, (y0 + y1) >> 1, 14);
+    let dn = 0, best = Infinity;
+    DISTRICTS.forEach((ds, d) => {
+      const cx = ds.poly.reduce((s, p) => s + p[0], 0) / ds.poly.length, cy = ds.poly.reduce((s, p) => s + p[1], 0) / ds.poly.length;
+      const dd = (x0 - cx) * (x0 - cx) + (y0 - cy) * (y0 - cy); if (dd < best) { best = dd; dn = d; }
+    });
+    return { x: x0, y: y0, w: x1 - x0, d: y1 - y0, floors: 0, use: Use.Landmark, district: dn, door, face: Face.S, row: false, era0: 0, lm: k };
+  });
+  return { sites: sites.concat(growth, marks) };
 }
 
 // siteCenter：建築中心所在的格子（居民在家、上班時站的位置）。

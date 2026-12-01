@@ -194,3 +194,36 @@ describe('V2 年代系統（T2）', () => {
     expect(hashWorld(c)).toBe(hashWorld(a));
   });
 });
+
+// ===== T3 第一批地標 =====
+describe('V2 第一批地標（T3）', () => {
+  const st = getStatic();
+  const L = st.landmarks;
+  const at = (w: World, site: number) => w.people.filter(p => p.at === site && p.ri < 0 && p.act === Act.Leisure).length;
+
+  it('6 個地標都登記成建築、門口接上路網', () => {
+    for (const key of ['tower101', 'temple', 'ntu', 'qingtiangang', 'xiaoyoukeng', 'beach']) {
+      expect(L[key], key).toBeGreaterThanOrEqual(0);
+      expect(componentOfCell(st.graph, st.town.sites[L[key]].door), key).toBe(st.graph.mainComp);
+    }
+  });
+
+  it('晚上 8 點士林夜市（慈諴宮）有人潮，夏天白天海水浴場有人', () => {
+    const w = createWorld(31);
+    runTo(w, 2, 20);
+    expect(at(w, L.temple)).toBeGreaterThan(10);
+    // 夏天是一年的第 7–12 天（一季 6 天）：跑到第 8 天上午 11 點
+    runTo(w, 8, 11);
+    expect(at(w, L.beach)).toBeGreaterThan(0);
+  });
+
+  it('101 在 2004 年完工前沒有人去逛，完工後有人去', () => {
+    const w = createWorld(32);
+    let before = 0;
+    while (yearOf(w.tick) < 2004) { runTicks(w, TICKS_PER_DAY / 2); before += at(w, L.tower101); }
+    expect(before).toBe(0);
+    let after = 0;
+    for (let k = 0; k < 40; k++) { runTicks(w, TICKS_PER_HOUR * 3); after += at(w, L.tower101); }
+    expect(after).toBeGreaterThan(0);
+  });
+});

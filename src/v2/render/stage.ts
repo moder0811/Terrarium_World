@@ -16,6 +16,7 @@ import type { RoadGraph } from '../sim/roads.ts';
 import { eraOfYear } from '../sim/city.ts';
 import { eraTerrain, eraTerrainKey } from '../sim/mapgen.ts';
 import { Traffic } from './traffic.ts';
+import { Landmarks } from './landmarks.ts';
 import { NearHouses } from './nearHouses.ts';
 import { People } from './people.ts';
 import { Props } from './props.ts';
@@ -72,6 +73,8 @@ export class Stage {
   private vTilt: ShaderPass;
 
   traffic: Traffic;
+  landmarks: Landmarks;
+  hour = 12;                       // 目前遊戲鐘點（夜市開收、居民站位用）
   raining = false;                 // 環狀選單的「天氣」：下雨時光線變暗、天空變灰、畫雨絲
   follow = -1;                     // 跟拍中的居民編號，−1 表示沒有跟拍
   private rain: THREE.LineSegments;
@@ -108,6 +111,8 @@ export class Stage {
     this.props = new Props(map, town);
     this.people = new People(map, town, population);
     this.traffic = new Traffic(map, graph);
+    this.landmarks = new Landmarks(map);
+    this.scene.add(this.landmarks.group);
     // 雨絲：鏡頭目標周圍 240 公尺見方內 2,500 條短線，每幀往下掉，掉到底再從上面出現
     const rp = new Float32Array(2500 * 6);
     for (let i = 0; i < 2500; i++) {
@@ -195,6 +200,7 @@ export class Stage {
   // 太陽角度用 Math.sin/cos 沒關係：這是畫面，不是模擬，不影響確定性。
   setTime(tick: number): void {
     const t = (tick % TICKS_PER_DAY) / TICKS_PER_DAY;          // 0 = 午夜，0.5 = 正午
+    this.hour = t * 24;
     const ang = (t - 0.25) * Math.PI * 2;                       // 6 點日出、18 點日落
     const elev = Math.sin(ang);                                 // 太陽高度：−1..1
     const day = THREE.MathUtils.smoothstep(elev, -0.12, 0.25);  // 0 = 夜，1 = 白天，日出日落時平滑過渡
@@ -255,6 +261,7 @@ export class Stage {
   setYear(year: number): void {
     const era = eraOfYear(year);
     this.traffic.setEra(era, year);
+    this.landmarks.setYear(year);
     if (era !== this.era) { this.era = era; this.people.era = era; }
     const key = eraTerrainKey(year);
     if (key !== this.terrainKey) { this.terrainKey = key; this.terrain.rebuild(eraTerrain(this.map, year)); }
@@ -263,6 +270,8 @@ export class Stage {
   // tickFx：每幀推進純畫面的動態（車流、捷運）。dt 是秒，flow 是速度倍率。
   tickFx(dt: number, flow: number): void {
     this.traffic.update(dt, flow, this.distance() < 1400);
+    this.landmarks.update(this.camera, this.hour, Math.max(0, this.era), dt * Math.max(0.3, Math.min(3, flow)));
+    this.people.hour = this.hour;
     this.rain.visible = this.raining && this.distance() < 800;
     if (this.rain.visible) {
       // 雨絲跟著鏡頭目標走；每條往下掉，掉出底部就繞回頂部（取餘數）
