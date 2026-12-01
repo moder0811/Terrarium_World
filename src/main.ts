@@ -6,6 +6,7 @@ import type { Snapshot } from './sim/snapshot.ts';
 import { AREA_NAMES, GRID, Kind, TICKS_PER_DAY, type ChronicleEvent } from './sim/types.ts';
 import { createWorld } from './sim/world.ts';
 import { doingText, whyText } from './ui/describe.ts';
+import { Wheel } from './ui/wheel.ts';
 import type { CmdNoTick, ToMain, ToWorker } from './worker/protocol.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -24,6 +25,7 @@ let seed = -1;
 let prev: Snapshot | null = null, cur: Snapshot | null = null;
 let curAt = 0, interval = 500;       // 最近一張快照的到達時間，與兩張快照的間隔（毫秒）
 let stepMs = 0, tpsTarget = BASE_TPS, tpsActual = 0;
+let speedIdx = 1;                  // 目前速度檔（SPEEDS 的索引）
 const tickHistory: [number, number][] = [];
 const events = new Map<number, ChronicleEvent>();
 const dailyFood: number[] = [];
@@ -63,7 +65,7 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
       if (!cur) { stage.build(map!, s); prev = s; }
       else { prev = cur; interval = interval * 0.7 + (now - curAt) * 0.3; }
       cur = s; curAt = now;
-      s.newEvents.forEach(addEvent);
+      s.newEvents.forEach(ev => { addEvent(ev); if (TICKER_KINDS.has(ev.kind)) ticker(ev.text, BAD_KINDS.has(ev.kind)); });
       // 64× 以上每秒會收到約 60 張快照，地形與面板改成最多每 0.1 秒重算一次（變化快到眼睛也跟不上），省下主執行緒時間
       if (tpsTarget < FAST_TPS || now - lastHeavy > 100) applyHeavy(s, now); else heavyDirty = true;
       const day = Math.floor(s.tick / TICKS_PER_DAY);
@@ -121,6 +123,7 @@ function focusArea(a: number): void {
 // ===== 面板 =====
 function updatePanels(s: Snapshot): void {
   $('time').textContent = s.time;
+  $('hudEra').textContent = `${s.eraName}時代`;
   const w = $('weather');
   w.textContent = s.raining ? `下雨 ${s.stormMm} mm/h` : (s.hour >= 6 && s.hour < 18 ? '晴' : '夜');
   w.classList.toggle('rain', s.raining);
@@ -184,6 +187,7 @@ stage.renderer.domElement.addEventListener('click', (e) => {
   if (!cur) return;
   const id = stage.pick(e.clientX, e.clientY);
   if (id >= 0) { selected = id; stage.people.selected = id; updateCard(cur); $('hint').style.opacity = '0'; }
+  else openSheet(null); // 點到場景空白處：收起面板，回到乾淨的主畫面
 });
 $('cardClose').addEventListener('click', () => { selected = -1; stage.people.selected = -1; stage.follow = false; $<HTMLInputElement>('cFollow').checked = false; $('card').hidden = true; });
 $<HTMLInputElement>('cFollow').addEventListener('change', (e) => { stage.follow = (e.target as HTMLInputElement).checked; });
@@ -198,12 +202,57 @@ SPEEDS.forEach(([label, tps], k) => {
   const b = document.createElement('button');
   b.type = 'button'; b.textContent = label; b.id = 'speed' + k;
   b.setAttribute('aria-pressed', String(tps === tpsTarget));
-  b.addEventListener('click', () => {
-    tpsTarget = tps; send({ type: 'speed', ticksPerSec: tps });
-    speedBox.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-  });
+  b.addEventListener('click', () => setSpeed(k));
   speedBox.append(b);
 });
+
+// setSpeed：切換速度（面板按鈕與 HUD 上的速度鈕共用）。
+function setSpeed(k: number): void {
+  speedIdx = k; tpsTarget = SPEEDS[k][1]; send({ type: 'speed', ticksPerSec: tpsTarget });
+  speedBox.querySelectorAll('button').forEach((x, i) => x.setAttribute('aria-pressed', String(i === k)));
+  $('hudSpeed').textContent = SPEEDS[k][0];
+}
+// HUD 速度鈕：點一下換到下一檔（暫停 → 1× → … → 2048× → 暫停）
+$('hudSpeed').addEventListener('click', () => setSpeed((speedIdx + 1) % SPEEDS.length));
+
+// ===== 環狀選單與面板 =====
+// 面板平常都收著，玩家從環狀選單點了才打開，一次只開一個；每個面板右上角自動加上關閉鈕。
+const sheets = [...document.querySelectorAll<HTMLElement>('.sheet')];
+sheets.forEach(sh => {
+  const x = document.createElement('button');
+  x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.setAttribute('aria-label', '關閉');
+  x.addEventListener('click', () => openSheet(null));
+  sh.prepend(x);
+});
+let openKey: string | null = null;
+// openSheet：打開指定面板（再選一次同一個就收起來）；傳 null 全部收起。
+function openSheet(key: string | null): void {
+  openKey = key === openKey ? null : key;
+  sheets.forEach(sh => (sh.hidden = sh.dataset.sheet !== openKey));
+  if (openKey === 'granary') drawSpark(); // 存糧折線圖在面板隱藏時畫不出寬度，打開時補畫
+}
+const wheel = new Wheel($('wheel'), [
+  { key: 'time', label: '時間', icon: '⏱' },
+  { key: 'weather', label: '天氣', icon: '☂' },
+  { key: 'intervene', label: '介入', icon: '✦' },
+  { key: 'cards', label: '事件卡', icon: '⚑' },
+  { key: 'civ', label: '文明', icon: '♜' },
+  { key: 'granary', label: '穀倉', icon: '▦' },
+  { key: 'log', label: '年表', icon: '☰' },
+  { key: 'system', label: '系統', icon: '⚙' },
+], key => { openSheet(key); $('hint').style.opacity = '0'; });
+$('wheelBtn').addEventListener('click', () => (wheel.isOpen ? wheel.close() : wheel.open(innerWidth / 2, innerHeight / 2)));
+
+// ===== 重要事件提示條 =====
+// 年表收起來時，玩家仍要知道大事發生了：新時代、外敵、結局、饑荒等在畫面上方淡入幾秒。
+// 2048× 時事件會連發，只顯示最新一筆。
+const TICKER_KINDS = new Set(['era', 'built', 'invade', 'repelled', 'ending', 'famine', 'flood', 'smog', 'wood-out', 'spark', 'storm']);
+const BAD_KINDS = new Set(['famine', 'flood', 'smog', 'wood-out', 'invade', 'ending']);
+let tickerTimer = 0;
+function ticker(text: string, bad = false): void {
+  const t = $('ticker'); t.textContent = text; t.classList.toggle('bad', bad); t.classList.add('show');
+  clearTimeout(tickerTimer); tickerTimer = window.setTimeout(() => t.classList.remove('show'), 5000);
+}
 $('btnStorm').addEventListener('click', () => {
   const [mm, hours] = $<HTMLSelectElement>('stormKind').value.split(',').map(Number);
   send({ type: 'storm', mmPerHour: mm, hours });
@@ -251,7 +300,9 @@ $('btnQuality').addEventListener('click', () => {
 });
 
 let toastTimer = 0;
+// toast：操作結果（存檔、讀檔、重播驗證）也走提示條，系統面板收著時一樣看得到。
 function toast(text: string, bad = false): void {
+  ticker(text, bad);
   const t = $('toast'); t.textContent = text; t.classList.toggle('bad', bad);
   clearTimeout(toastTimer); toastTimer = window.setTimeout(() => (t.textContent = ''), 6000);
 }

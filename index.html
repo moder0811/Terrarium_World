@@ -9,10 +9,26 @@
 <body>
   <div id="stage"></div>
 
-  <header class="bar">
-    <div class="brand">玻璃球紀元 <small>介入與結局</small></div>
-    <div class="clock"><span id="time">—</span><span id="weather" class="chip">晴</span></div>
+  <!-- 常駐 HUD：只留時間、天氣、時代與速度；其他都收進環狀選單 -->
+  <header class="hud">
+    <span id="time">—</span>
+    <span id="weather" class="chip">晴</span>
+    <b id="hudEra" class="era">—</b>
+    <button id="hudSpeed" type="button" title="點一下切換速度">1×</button>
+  </header>
+  <div id="ticker" class="ticker" role="status" aria-live="polite"></div>
+
+  <button id="wheelBtn" class="wheel-btn" type="button" aria-label="開啟選單（按住 Tab 或 Q）">◎</button>
+  <div id="wheel" class="wheel" hidden></div>
+
+  <!-- 面板：從環狀選單開啟，一次只開一個 -->
+  <section class="sheet" data-sheet="time" hidden>
+    <h2>時間</h2>
     <div class="speeds" role="group" aria-label="快轉速度" id="speeds"></div>
+  </section>
+
+  <section class="sheet" data-sheet="weather" hidden>
+    <h2>天氣</h2>
     <div class="acts">
       <select id="stormKind" aria-label="雨勢">
         <option value="6,8">小雨（每小時 6mm × 8 小時）</option>
@@ -22,44 +38,63 @@
       <button id="btnStorm" type="button">降下這場雨</button>
       <button id="btnShake" type="button">搖晃玻璃球</button>
     </div>
-    <div class="acts acts2">
-      <label class="temp">恆溫 <input id="temp" type="range" min="-10" max="10" step="1" value="0" aria-label="恆溫旋鈕"><output id="tempOut">0°C</output></label>
+  </section>
+
+  <section class="sheet" data-sheet="intervene" hidden>
+    <h2>介入</h2>
+    <label class="temp">恆溫 <input id="temp" type="range" min="-10" max="10" step="1" value="0" aria-label="恆溫旋鈕"><output id="tempOut">0°C</output></label>
+    <div class="acts">
       <button data-cmd="drain" type="button">抽水</button>
       <button data-cmd="drop" type="button">投下糧食與柴</button>
       <button data-cmd="spark" type="button">靈感火花</button>
       <button data-cmd="purify" type="button">淨化空氣</button>
-      <button data-cmd="enemy" class="card-btn" type="button">事件卡：敵國來襲</button>
-      <button data-cmd="alien" class="card-btn" type="button">事件卡：外星人入侵</button>
     </div>
-  </header>
+  </section>
 
-  <aside class="side">
-    <section class="box">
-      <h2>時代 <b id="era" class="era">—</b></h2>
-      <meter id="techBar" min="0" max="100" value="0" aria-label="研究進度"></meter>
-      <div class="sub" id="eraSub">—</div>
-      <div class="sub" id="sites">—</div>
-      <div class="sub" id="society">—</div>
-    </section>
-    <section class="box">
-      <h2>穀倉</h2>
-      <div class="granary"><b id="food">—</b><span>份存糧</span></div>
-      <div class="sub" id="foodSub">—</div>
-      <div class="sub" id="supply">—</div>
-      <canvas id="spark" width="280" height="54" aria-label="每日存糧變化"></canvas>
-    </section>
-    <section class="box">
-      <h2>田區</h2>
-      <table class="areas">
-        <thead><tr><th>田區</th><th>生長</th><th>成熟</th><th>泡水</th><th>爛掉</th><th>累計損失</th></tr></thead>
-        <tbody id="areas"></tbody>
-      </table>
-    </section>
-    <section class="box log-box">
-      <h2>年表 <small>點「原因」可往回追</small></h2>
-      <ol id="log" class="log"></ol>
-    </section>
-  </aside>
+  <section class="sheet" data-sheet="cards" hidden>
+    <h2>事件卡</h2>
+    <div class="acts">
+      <button data-cmd="enemy" class="card-btn" type="button">敵國來襲（現代時代起）</button>
+      <button data-cmd="alien" class="card-btn" type="button">外星人入侵（太空時代）</button>
+    </div>
+  </section>
+
+  <section class="sheet" data-sheet="civ" hidden>
+    <h2>文明 <b id="era" class="era">—</b></h2>
+    <meter id="techBar" min="0" max="100" value="0" aria-label="研究進度"></meter>
+    <div class="sub" id="eraSub">—</div>
+    <div class="sub" id="sites">—</div>
+    <div class="sub" id="society">—</div>
+  </section>
+
+  <section class="sheet" data-sheet="granary" hidden>
+    <h2>穀倉</h2>
+    <div class="granary"><b id="food">—</b><span>份存糧</span></div>
+    <div class="sub" id="foodSub">—</div>
+    <div class="sub" id="supply">—</div>
+    <canvas id="spark" width="280" height="54" aria-label="每日存糧變化"></canvas>
+    <table class="areas">
+      <thead><tr><th>田區</th><th>生長</th><th>成熟</th><th>泡水</th><th>爛掉</th><th>累計損失</th></tr></thead>
+      <tbody id="areas"></tbody>
+    </table>
+  </section>
+
+  <section class="sheet sheet-tall" data-sheet="log" hidden>
+    <h2>年表 <small>點「原因」可往回追</small></h2>
+    <ol id="log" class="log"></ol>
+  </section>
+
+  <section class="sheet" data-sheet="system" hidden>
+    <h2>系統</h2>
+    <div class="acts">
+      <button id="btnSave" type="button">存檔</button>
+      <button id="btnLoad" type="button">讀檔</button>
+      <button id="btnVerify" type="button">重播驗證</button>
+      <button id="btnQuality" type="button">畫質：高</button>
+    </div>
+    <div class="sub" id="perf">—</div>
+    <div class="sub" id="toast" role="status"></div>
+  </section>
 
   <section id="card" class="card" hidden>
     <button class="x" id="cardClose" type="button" aria-label="關閉">×</button>
@@ -75,15 +110,6 @@
     <label class="follow"><input type="checkbox" id="cFollow"> 鏡頭跟著他</label>
   </section>
 
-  <footer class="perf">
-    <span id="perf">—</span>
-    <button id="btnSave" type="button">存檔</button>
-    <button id="btnLoad" type="button">讀檔</button>
-    <button id="btnVerify" type="button">重播驗證</button>
-    <button id="btnQuality" type="button">畫質：高</button>
-    <span id="toast" role="status"></span>
-  </footer>
-
   <section id="ending" class="ending-card" hidden>
     <h2 id="endTitle"></h2>
     <p id="endText"></p>
@@ -91,7 +117,7 @@
     <button id="btnRestart" type="button">換一顆新的玻璃球</button>
   </section>
 
-  <div class="hint" id="hint">滑鼠左鍵拖曳旋轉、右鍵平移、滾輪縮放。點居民看他在做什麼。</div>
+  <div class="hint" id="hint">拖曳旋轉、滾輪或雙指縮放。點居民看他在做什麼。按住 Tab（或點右下角 ◎）開啟選單。</div>
 
   <script type="module" src="./src/main.ts"></script>
 </body>
