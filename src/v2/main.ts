@@ -1,10 +1,12 @@
 // V2「平行台北」進入點：建立舞台、啟動模擬 Worker，把快照、HUD 與效能面板接起來。
 import { CELL_M, FP, MAP_H, MAP_W, MINUTES_PER_TICK, START_YEAR, TICKS_PER_DAY, TICKS_PER_YEAR } from './sim/consts.ts';
 import * as THREE from 'three';
-import { Act, getStatic, SNAP_STRIDE } from './sim/world.ts';
+import { Act, ACT_NAMES, getStatic, SNAP_STRIDE } from './sim/world.ts';
+import { DISTRICTS } from './sim/layout.ts';
+import type { Chronicle } from './sim/events.ts';
 import { ERAS, eraOfYear, yearOf } from './sim/city.ts';
 import { detectQuality, QUALITY, Stage, type Quality } from './render/stage.ts';
-import type { ToMain, ToWorker } from './worker/protocol.ts';
+import type { RosterEntry, ToMain, ToWorker } from './worker/protocol.ts';
 import { Wheel, type WheelItem } from '../ui/wheel.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -52,6 +54,9 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
     if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
     prev = cur ?? msg.people; prevTick = cur ? curTick : msg.tick;
     cur = msg.people; curTick = msg.tick; curAt = now; stepMs = msg.stepMs;
+    if (msg.roster) roster = msg.roster;
+    if (msg.street) stage.events.setEvents(msg.street);
+    for (const c of msg.chron) addChron(c);
     if (msg.sites) rebuilt += stage.town.applySites(msg.sites);   // 建築有改建、新蓋、拆除：只重建變動的分塊
     stage.setYear(yearOf(curTick));
     updateCensus(cur, curTick);
@@ -136,6 +141,7 @@ const wheelItems: WheelItem[] = [
   { key: 'weather', label: '天氣', icon: '☂' },
   { key: 'follow', label: '跟拍', icon: '◉' },
   { key: 'overview', label: '全景', icon: '◍' },
+  { key: 'log', label: '年表', icon: '☰' },
 ];
 if (DEV) wheelItems.push({ key: 'jumpEra', label: '下個年代', icon: '⏭' });   // 開發者模式（SPEC 第 9.5 節）
 const wheel = new Wheel($('wheel'), wheelItems, key => {
@@ -146,6 +152,7 @@ const wheel = new Wheel($('wheel'), wheelItems, key => {
     if (stage.follow >= 0) { stage.follow = -1; toast('停止跟拍'); }
     else { stage.follow = stage.people.nearest(); toast(stage.follow >= 0 ? '跟拍最近的居民（再選一次停止）' : '附近沒有人可以跟拍，先拉近一點'); }
   } else if (key === 'overview') { stage.follow = -1; stage.lookAt(MAP_W * CELL_M / 2, MAP_H * CELL_M / 2, 5200); }
+  else if (key === 'log') $('logSheet').hidden = !$('logSheet').hidden;
   else if (key === 'jumpEra') { send({ type: 'jumpEra' }); toast('快轉到下一個年代（幾秒）'); }
 });
 if (DEV) (window as unknown as { __jumpEra: () => void }).__jumpEra = () => send({ type: 'jumpEra' });   // 除錯用：主控台跳下一個年代
@@ -159,7 +166,15 @@ stage.renderer.domElement.addEventListener('pointerup', e => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;   // 移動超過 5 像素算拖曳
   const p = stage.pickGround(e.clientX, e.clientY);
   const c = p ? stage.vignettes.nearest(p.x, p.z) : null;
-  if (!c || !c.scene) { $('card').hidden = true; return; }
+  if (!c || !c.scene) {
+    // 沒點到角落：看看有沒有點到居民（地面點 2.5 公尺內最近的人），有就跟拍並跳出居民卡片（SPEC 第 8.3 節）
+    const k = p ? nearestResident(p.x, p.z) : -1;
+    if (k < 0) { $('card').hidden = true; stage.follow = -1; return; }   // 點空地：關卡片、停止跟拍
+    intro = null;
+    stage.follow = k;
+    showPerson(k);
+    return;
+  }
   intro = null;
   stage.follow = -1;
   stage.lookAt(c.x, c.z, 45);
@@ -170,6 +185,73 @@ stage.renderer.domElement.addEventListener('pointerup', e => {
   $('card').hidden = false;
 });
 $('cardClose').addEventListener('click', () => { $('card').hidden = true; });
+
+// ===== 年表、插播、居民卡片（T5，SPEC 第 8.1、8.3 節）=====
+let roster: RosterEntry[] = [];
+const chronicle = new Map<number, Chronicle>();
+let newsSite = -1, newsTimer = 0;
+
+// siteSpot：建築門口的世界座標（鏡頭帶過去用）。
+function siteSpot(site: number): [number, number] {
+  const s = st.town.sites[site];
+  return [(s.x + s.w / 2) * CELL_M, (s.y + s.d / 2) * CELL_M];
+}
+
+// addChron：年表加一筆（最新的在最上面）；開頭那筆同時跳插播。收尾那筆有「← 原因」連到開頭。
+function addChron(c: Chronicle): void {
+  if (chronicle.has(c.id)) return;
+  chronicle.set(c.id, c);
+  const li = document.createElement('li');
+  li.id = 'chron' + c.id;
+  if (c.cause >= 0) li.className = 'end';
+  li.textContent = c.text;
+  if (c.cause >= 0) {
+    const a = document.createElement('a');
+    a.textContent = '← 原因';
+    a.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const el = document.getElementById('chron' + c.cause);
+      if (!el) { toast('那件事太久以前，已不在年表裡'); return; }
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1400);
+    });
+    li.append(a);
+  }
+  li.addEventListener('click', () => { const [x, z] = siteSpot(c.site); intro = null; stage.follow = -1; stage.lookAt(x, z, 70); });
+  $('log').prepend(li);
+  while ($('log').children.length > 200) $('log').lastElementChild!.remove();
+  if (c.cause < 0 && !bench) {
+    newsSite = c.site;
+    $('newsText').textContent = c.text;
+    $('news').hidden = false;
+    clearTimeout(newsTimer); newsTimer = window.setTimeout(() => { $('news').hidden = true; }, 8000);
+  }
+}
+$('newsGo').addEventListener('click', () => { if (newsSite >= 0) { const [x, z] = siteSpot(newsSite); intro = null; stage.follow = -1; stage.lookAt(x, z, 70); } $('news').hidden = true; });
+$('logClose').addEventListener('click', () => { $('logSheet').hidden = true; });
+
+// nearestResident：離地面點 2.5 公尺內最近的居民（只找有名有姓的 600 人，不含臨時演員）。
+function nearestResident(x: number, z: number): number {
+  let best = -1, bd = 2.5;
+  for (let k = 0; k < roster.length; k++) {
+    const ps = stage.people.poseOf(k);
+    if (!ps) continue;
+    const d = Math.hypot(ps.x - x, ps.z - z);
+    if (d < bd) { bd = d; best = k; }
+  }
+  return best;
+}
+
+// showPerson：居民卡片：名字、年紀、身分、正在做什麼，以及他上過年表的事（最近 4 件）。
+function showPerson(k: number): void {
+  const r = roster[k], act = cur ? cur[k * SNAP_STRIDE + 2] : 0;
+  $('cName').textContent = `${r.name}（${r.age} 歲）`;
+  $('cWho').textContent = `${['小孩', '學生', '上班族', '持家', '長輩'][r.role]}，住在${DISTRICTS[st.town.sites[r.home].district].name}｜跟拍中，點空地停止`;
+  $('cWhat').textContent = `正在${ACT_NAMES[act] ?? '走動'}`;
+  const mine = [...chronicle.values()].filter(c => c.people.includes(k)).slice(-4).map(c => c.text);
+  $('cWhy').textContent = mine.length ? mine.join('；') : '還沒上過年表';
+  $('card').hidden = false;
+}
 
 // ===== 開場推近（SPEC V2.3 第 3.4 節）=====
 // 先停在書桌上的玻璃球 2.5 秒，再用 3.5 秒推近到「戶外人最多」的建築前（市集、田、聊天圈），停在 90 公尺，並切到 1×，
@@ -225,6 +307,7 @@ function frame(now: number): void {
   if (cur && prev) {
     const a = Math.min(1, (now - curAt) / Math.max(16, interval));
     stage.setTime(FIXED_HOUR >= 0 ? FIXED_HOUR * TICKS_PER_DAY / 24 : prevTick + (curTick - prevTick) * a);
+    stage.events.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now);   // 街頭事件的主角與臨時演員（T5）
     stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval);
   }
   // 車流與捷運：暫停時停住；快轉時跟著加快，但最多 4 倍（再快只會變成一片殘影）

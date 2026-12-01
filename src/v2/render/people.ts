@@ -86,6 +86,8 @@ export class People {
   private poses = new Map<number, Pose>();   // 上一幀每個人的站位（跟拍用）
   // 臨時演員（T4）：場景單元的固定角色與背景路人，不進模擬，由 Vignettes、Crowd 每幀填入；編號從 EXTRA_ID 起跳，不會和居民撞號
   extras = new Map<number, Pose>();
+  // 街頭事件的主角（T5）：到場之後由 EventView 指定站位，蓋過一般的小劇場站位
+  overrides = new Map<number, Pose>();
   visible = 0; nearCount = 0; midCount = 0;   // 這一幀各級畫了幾個人（效能面板用）
   era = 0;                                     // 目前年代（決定衣服配色）
   hour = 12;                                   // 目前遊戲鐘點（夜市站位用，Stage 每幀設定）
@@ -282,7 +284,10 @@ export class People {
       }
     }
 
-    if (camDist <= SHOW_M) for (const [k, ps] of this.extras) poses.set(k, ps);
+    if (camDist <= SHOW_M) {
+      for (const [k, ps] of this.overrides) poses.set(k, ps);
+      for (const [k, ps] of this.extras) poses.set(k, ps);
+    }
     this.poses = poses;
     // 依距離分級：近景候選依距離排序取前 40，已經在演的人優先保留（演員固定配對，動作不會跳）
     const dist = new Map<number, number>();

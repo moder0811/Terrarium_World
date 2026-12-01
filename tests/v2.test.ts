@@ -272,3 +272,51 @@ describe('V2 場景單元（T4）', () => {
     expect(at('fun', 4)).toBe('手搖飲店');
   });
 });
+
+// ===== T5 街頭事件 =====
+import { EVENT_TYPES } from '../src/v2/sim/events.ts';
+
+describe('V2 街頭事件（T5）', () => {
+  it('連續 4 個遊戲日，每天至少 3 件街頭事件；每件收尾都能從年表追回開頭（因果），牽涉的人一致', () => {
+    const w = createWorld(41);
+    runTicks(w, TICKS_PER_DAY * 4 + TICKS_PER_DAY / 2);
+    const starts = w.chronicle.filter(c => c.cause < 0);
+    for (let d = 0; d < 4; d++) {
+      const n = starts.filter(c => ((c.tick / TICKS_PER_DAY) | 0) === d).length;
+      expect(n, `第 ${d} 天`).toBeGreaterThanOrEqual(3);
+    }
+    const byId = new Map(w.chronicle.map(c => [c.id, c]));
+    const ends = w.chronicle.filter(c => c.cause >= 0);
+    expect(ends.length).toBeGreaterThan(8);
+    for (const e of ends) {
+      const s = byId.get(e.cause)!;
+      expect(s, `收尾 ${e.id} 找不到開頭`).toBeTruthy();
+      expect(e.kind).toBe(s.kind + ':end');
+      expect(e.people).toEqual(s.people);
+      expect(e.tick).toBeGreaterThan(s.tick);
+      for (const k of s.people) expect(s.text.includes(w.people[k].name) || e.text.includes(w.people[k].name)).toBe(true);   // 年表寫得出人名
+    }
+  });
+
+  it('事件進行到一半時，主角已經走到現場', () => {
+    const w = createWorld(42);
+    let checked = 0, arrived = 0;
+    for (let t = 0; t < TICKS_PER_DAY * 3; t++) {
+      runTicks(w, 1);
+      for (const e of w.street) if (w.tick === Math.floor((e.start + e.end) / 2)) {
+        checked++;
+        if (e.roles.some(k => w.people[k].at === e.site && w.people[k].ri < 0)) arrived++;
+      }
+    }
+    expect(checked).toBeGreaterThan(5);
+    expect(arrived / checked).toBeGreaterThan(0.8);
+  });
+
+  it('事件種類照年代出現：詐騙車手只在現在、黑道圍事到繁華為止、狗仔要捷運以後', () => {
+    const at = (key: string) => EVENT_TYPES.find(t => t.key === key)!.eras;
+    expect(at('scam')).toEqual([4, 4]);
+    expect(at('gang')).toEqual([0, 2]);
+    expect(at('paparazzi')[0]).toBe(3);
+    expect(EVENT_TYPES.length).toBe(10);
+  });
+});

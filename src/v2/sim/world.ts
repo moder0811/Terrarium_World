@@ -9,11 +9,12 @@ import { generateMap, type TaipeiMap } from './mapgen.ts';
 import { buildGraph, RouteCache, type RoadGraph } from './roads.ts';
 import { buildTown, siteCenter, Use, type Town } from './town.ts';
 import { cityDay, cityInit, yearOf } from './city.ts';
+import { eventsDay, eventsTick, type Chronicle, type StreetEvent } from './events.ts';
 
 // 居民行動（as const 物件代替 enum）
-export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4 } as const;
+export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4, Event: 5 } as const;   // Event：被叫去參加街頭事件（T5）
 export type ActId = (typeof Act)[keyof typeof Act];
-export const ACT_NAMES = ['在家', '睡覺', '吃飯', '上班上學', '逛街'] as const;
+export const ACT_NAMES = ['在家', '睡覺', '吃飯', '上班上學', '逛街', '街頭事件'] as const;
 
 // 身分：依年齡決定。持家的大人不上班（戰後很多家庭是一人在外工作）
 export const Role = { Child: 0, Student: 1, Worker: 2, Homemaker: 3, Elder: 4 } as const;
@@ -31,6 +32,7 @@ export interface Person {
   ri: number;                                  // 走到路線的第幾個轉折點；−1 表示沒有在走路
   until: number;                               // 手上的事做到第幾個 tick
   energy: number; hunger: number;              // 0..1000：體力越低越累；飢餓越高越餓
+  evt: number;                                 // 正在參加的街頭事件編號，−1 表示沒有（T5）
 }
 
 export interface World {
@@ -44,6 +46,10 @@ export interface World {
   renov: number[];        // 搭鷹架中：完工的 tick；0 表示沒有在改建
   parkDone: boolean;      // 眷村是否已經拆成公園
   siteVer: number;        // 建築狀態每改一次就 +1，Worker 用它判斷要不要把建築狀態送給畫面
+  // 街頭事件與年表（T5，events.ts）
+  chronicle: Chronicle[]; nextCid: number;
+  plans: { start: number; type: number; site: number }[];
+  street: StreetEvent[]; streetVer: number;
 }
 
 // 靜態資料：地圖、路網、建築、路線快取。每個執行緒只建一次（約 0.3 秒）。
@@ -115,14 +121,16 @@ export function createWorld(seed: number): World {
           id: people.length, name: surname + GIVEN[rndInt(rng, GIVEN.length)], age, role, home, work, market, shops: near3.slice(1),
           wake: 5 * TICKS_PER_HOUR + rndInt(rng, 2 * TICKS_PER_HOUR), bed: 21 * TICKS_PER_HOUR + rndInt(rng, 2 * TICKS_PER_HOUR + 15),
           x: (c % MAP_W) * FP + FP / 2, y: ((c / MAP_W) | 0) * FP + FP / 2,
-          act: Act.Sleep, at: home, from: home, ri: -1, until: 0, energy: 700, hunger: 300,
+          act: Act.Sleep, at: home, from: home, ri: -1, until: 0, energy: 700, hunger: 300, evt: -1,
         });
         placed++;
       }
     }
   });
-  const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people, era: 0, ...cityInit(st), parkDone: false, siteVer: 0 };
+  const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people, era: 0, ...cityInit(st), parkDone: false, siteVer: 0,
+    chronicle: [], nextCid: 1, plans: [], street: [], streetVer: 0 };
   for (const p of people) p.until = START_TICK + ((p.wake - START_TICK + TICKS_PER_DAY) % TICKS_PER_DAY);
+  eventsDay(st, w);   // 開局當天也排街頭事件（之後每天 0 點排）
   return w;
 }
 
@@ -143,7 +151,7 @@ function routeOf(st: Static, p: Person): Int32Array {
 }
 
 // go：出發前往某棟建築，到了之後做 act 直到 until。已經在那裡就直接開始做。
-function go(p: Person, site: number, act: ActId, until: number): void {
+export function go(p: Person, site: number, act: ActId, until: number): void {
   p.act = act; p.until = until;
   if (p.at === site && p.ri < 0) return;
   p.from = p.at; p.at = site; p.ri = 0;
@@ -235,7 +243,8 @@ function pickLeisure(st: Static, w: World, p: Person, day: number, tod: number, 
 export function step(w: World): void {
   const st = getStatic();
   w.tick++;
-  if (w.tick % TICKS_PER_DAY === 0) cityDay(st, w);   // 每天開頭結算年代與改建（city.ts）
+  if (w.tick % TICKS_PER_DAY === 0) { cityDay(st, w); eventsDay(st, w); }   // 每天開頭：年代與改建（city.ts）、排今天的街頭事件（events.ts）
+  eventsTick(st, w);
   for (const p of w.people) {
     // 需求：每 tick 餓一點；睡著時體力回升，醒著時下降；吃飯時飢餓快速下降
     p.hunger = Math.min(1000, p.hunger + 1);
@@ -264,7 +273,8 @@ export function deserialize(text: string): World {
 export function hashWorld(w: World): string {
   let x = 0x811c9dc5;
   const mix = (v: number) => { x ^= v | 0; x = Math.imul(x, 0x01000193); };
-  mix(w.tick); mix(w.rng.s); mix(w.era); mix(w.siteVer);
+  mix(w.tick); mix(w.rng.s); mix(w.era); mix(w.siteVer); mix(w.nextCid); mix(w.streetVer);
+  for (const p of w.people) mix(p.evt);
   for (let i = 0; i < w.style.length; i++) { mix(w.style[i]); mix(w.floors[i]); mix(w.renov[i]); }
   for (const p of w.people) { mix(p.x); mix(p.y); mix(p.act); mix(p.at); mix(p.from); mix(p.ri); mix(p.until); mix(p.energy); mix(p.hunger); }
   return (x >>> 0).toString(16).padStart(8, '0');
@@ -284,7 +294,7 @@ export function makeSnapshot(w: World): { tick: number; people: Int32Array } {
     const o = k * SNAP_STRIDE, use = sites[p.at].use;
     const outdoorWork = p.act === Act.Work && (use === Use.Field || use === Use.Shop);
     a[o] = p.x; a[o + 1] = p.y; a[o + 2] = p.act;
-    a[o + 3] = p.ri >= 0 ? 1 : (p.act === Act.Leisure || outdoorWork) ? 0 : 2;
+    a[o + 3] = p.ri >= 0 ? 1 : (p.act === Act.Leisure || p.act === Act.Event || outdoorWork) ? 0 : 2;
     a[o + 4] = p.at; a[o + 5] = p.role;
   });
   return { tick: w.tick, people: a };

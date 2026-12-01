@@ -21,6 +21,14 @@
   <pre id="perf" class="perf" hidden></pre>
   <div id="toast" class="toast" role="status"></div>
 
+  <!-- 年表（T5）：街頭事件的開頭與收尾，點「← 原因」往回追，點一筆鏡頭帶過去 -->
+  <section id="logSheet" class="sheet" hidden>
+    <button class="x" id="logClose" type="button" aria-label="關閉">×</button>
+    <h2>年表 <small>點「← 原因」往回追，點一筆看現場</small></h2>
+    <ol id="log" class="log"></ol>
+  </section>
+  <div id="news" class="news" hidden><b>插播</b> <span id="newsText"></span> <button id="newsGo" type="button">去看看</button></div>
+
   <!-- 場景單元卡片（SPEC 第 6.1 節）：點一個角落，跳出「誰、在做什麼、為什麼」 -->
   <section id="card" class="card" hidden>
     <button class="x" id="cardClose" type="button" aria-label="關閉">×</button>

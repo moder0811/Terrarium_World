@@ -16,6 +16,7 @@ let owed = 0;                 // 累積欠下、還沒跑的 tick（小數），
 let last = performance.now();
 let stepMs = 0;               // 每個 tick 的平均耗時（毫秒），效能面板顯示用
 let sentVer = -1;             // 上次送給畫面的建築狀態版本
+let sentCid = 0, sentStreet = -1, sentRoster = false;   // 上次送到第幾筆年表、街頭事件版本、名冊送過沒
 
 // send：送一張快照給主執行緒，型別陣列的記憶體直接轉交（transfer），不用複製。
 function send(): void {
@@ -23,13 +24,19 @@ function send(): void {
   const s = makeSnapshot(world);
   const sites = world.siteVer !== sentVer ? siteSnapshot(world) : null;
   sentVer = world.siteVer;
-  ctx.postMessage({ type: 'snapshot', tick: s.tick, people: s.people, stepMs, ticksPerSec, sites }, sites ? [s.people.buffer, sites.buffer] : [s.people.buffer]);
+  const chron = world.chronicle.filter(c => c.id > sentCid);
+  if (chron.length) sentCid = chron[chron.length - 1].id;
+  const street = world.streetVer !== sentStreet ? world.street : null;
+  sentStreet = world.streetVer;
+  const roster = sentRoster ? null : world.people.map(p => ({ name: p.name, age: p.age, role: p.role, home: p.home }));
+  sentRoster = true;
+  ctx.postMessage({ type: 'snapshot', tick: s.tick, people: s.people, stepMs, ticksPerSec, sites, chron, street, roster }, sites ? [s.people.buffer, sites.buffer] : [s.people.buffer]);
 }
 
 ctx.onmessage = (e) => {
   const msg = e.data;
   switch (msg.type) {
-    case 'init': world = createWorld(msg.seed); owed = 0; sentVer = -1; send(); break;
+    case 'init': world = createWorld(msg.seed); owed = 0; sentVer = -1; sentCid = 0; sentStreet = -1; sentRoster = false; send(); break;
     case 'speed': ticksPerSec = msg.ticksPerSec; break;
     case 'jumpEra': {
       // 開發者模式：一路推進到下一個年代的第一天（照樣逐 tick 跑，確定性不變；約 15 年要幾秒）
@@ -41,7 +48,7 @@ ctx.onmessage = (e) => {
     }
     case 'save': if (world) ctx.postMessage({ type: 'saved', data: serialize(world), tick: world.tick }); break;
     case 'load':
-      try { world = deserialize(msg.data); owed = 0; sentVer = -1; send(); }
+      try { world = deserialize(msg.data); owed = 0; sentVer = -1; sentCid = 0; sentStreet = -1; sentRoster = false; send(); }
       catch (err) { ctx.postMessage({ type: 'error', text: (err as Error).message }); }
       break;
   }

@@ -17,6 +17,7 @@ import { Traffic } from './traffic.ts';
 import { Landmarks } from './landmarks.ts';
 import { PoliceChase, Vignettes } from './vignettes.ts';
 import { Crowd } from './crowd.ts';
+import { EventView } from './events.ts';
 import type { Static } from '../sim/world.ts';
 import { NearHouses } from './nearHouses.ts';
 import { People } from './people.ts';
@@ -76,6 +77,7 @@ export class Stage {
   traffic: Traffic;
   landmarks: Landmarks;
   vignettes: Vignettes;
+  events: EventView;
   private chase = new PoliceChase();
   private crowd: Crowd;
   hour = 12;                       // 目前遊戲鐘點（夜市開收、居民站位用）
@@ -125,6 +127,8 @@ export class Stage {
     this.vignettes = new Vignettes(st);
     this.crowd = new Crowd(map, graph);
     this.scene.add(this.vignettes.group);
+    this.events = new EventView(map, town);
+    this.scene.add(this.events.group);
     // 雨絲：鏡頭目標周圍 240 公尺見方內 2,500 條短線，每幀往下掉，掉到底再從上面出現
     const rp = new Float32Array(2500 * 6);
     for (let i = 0; i < 2500; i++) {
