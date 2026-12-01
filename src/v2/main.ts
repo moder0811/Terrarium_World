@@ -1,0 +1,206 @@
+// V2「平行台北」進入點：建立舞台、啟動模擬 Worker，把快照、HUD 與效能面板接起來。
+import { CELL_M, FP, MAP_H, MAP_W, MINUTES_PER_TICK, START_YEAR, TICKS_PER_DAY, TICKS_PER_YEAR } from './sim/consts.ts';
+import * as THREE from 'three';
+import { Act, getStatic, SNAP_STRIDE } from './sim/world.ts';
+import { detectQuality, QUALITY, Stage, type Quality } from './render/stage.ts';
+import type { ToMain, ToWorker } from './worker/protocol.ts';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const params = new URLSearchParams(location.search);
+// 開發者模式（SPEC 第 9.5 節）：本機開發自動開；測試部署用 ?dev=1。正式部署時 T6 會關掉 ?dev=1 這個入口。
+const DEV = import.meta.env.DEV || params.get('dev') === '1';
+const BASE_TPS = 1.2;   // 1× = 每秒 1.2 tick（沿用 V1）
+const SPEEDS: [string, number][] = [['暫停', 0], ['1×', 1], ['8×', 8], ['64×', 64], ['512×', 512], ['2048×', 2048]];
+const SEASONS = ['春', '夏', '秋', '冬'];
+// ?hour=12：開發用，把光線固定在某個鐘點（只影響畫面，模擬照常走），截圖驗收時不用等天亮
+const FIXED_HOUR = DEV && params.has('hour') ? Number(params.get('hour')) : -1;
+
+// timeLabel：tick → 「1945 年 春 第 1 天 05:00」（一年 4 季 × 6 天）。
+function timeLabel(tick: number): string {
+  const year = START_YEAR + Math.floor(tick / TICKS_PER_YEAR);
+  const doy = Math.floor((tick % TICKS_PER_YEAR) / TICKS_PER_DAY);
+  const mins = Math.floor(tick % TICKS_PER_DAY) * MINUTES_PER_TICK;
+  return `${year} 年 ${SEASONS[Math.floor(doy / 6)]} 第 ${doy % 6 + 1} 天 ${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+}
+
+// ===== 建立舞台（主執行緒自己產生一份地圖：地圖不吃種子，和 Worker 算出來的一定相同）=====
+const t0 = performance.now();
+const st = getStatic();
+const stage = new Stage($('stage'), st.map, st.town, 600);
+const buildMs = performance.now() - t0;
+const qSel = $<HTMLSelectElement>('quality');
+for (const q of Object.keys(QUALITY) as Quality[]) qSel.add(new Option(`畫質：${QUALITY[q].label}`, q));
+const q0 = (params.get('q') as Quality) || detectQuality(stage.renderer);
+qSel.value = q0; stage.setQuality(q0);
+qSel.onchange = () => stage.setQuality(qSel.value as Quality);
+if (DEV) (window as unknown as { __stage: Stage }).__stage = stage;   // 除錯用：主控台可以直接操作鏡頭
+// Blender 精模（紅磚街屋、人物）在背景載入；載入前先用程式生成的模型，不擋開場
+void stage.loadModels(import.meta.env.BASE_URL + 'models/v2/');
+
+// ===== Worker =====
+const worker = new Worker(new URL('./worker/sim.worker.ts', import.meta.url), { type: 'module' });
+const send = (m: ToWorker) => worker.postMessage(m);
+let prev: Int32Array | null = null, cur: Int32Array | null = null;
+let prevTick = 0, curTick = 0, curAt = 0, interval = 100, stepMs = 0;
+worker.onmessage = (e: MessageEvent<ToMain>) => {
+  const msg = e.data;
+  if (msg.type === 'snapshot') {
+    const now = performance.now();
+    if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
+    prev = cur ?? msg.people; prevTick = cur ? curTick : msg.tick;
+    cur = msg.people; curTick = msg.tick; curAt = now; stepMs = msg.stepMs;
+    updateCensus(cur, curTick);
+  } else if (msg.type === 'error') toast(msg.text);
+};
+send({ type: 'init', seed: Number(params.get('seed') ?? 1) });
+
+// ===== 速度 =====
+let speedIdx = Number(params.get('speed') ?? 3);   // 預設 64×（SPEC 第 4.1 節：放著長的速度）
+const speedsEl = $('speeds');
+SPEEDS.forEach(([label], k) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = label;
+  b.onclick = () => setSpeed(k);
+  speedsEl.append(b);
+});
+// setSpeed：切換速度檔並通知 Worker。
+function setSpeed(k: number): void {
+  speedIdx = k;
+  [...speedsEl.children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === k)));
+  send({ type: 'speed', ticksPerSec: SPEEDS[k][1] * BASE_TPS });
+}
+setSpeed(speedIdx);
+
+// updateCensus：HUD 上的居民統計（睡覺、上班、在路上）。
+function updateCensus(a: Int32Array, tick: number): void {
+  let sleep = 0, work = 0, walking = 0;
+  for (let o = 0; o < a.length; o += SNAP_STRIDE) {
+    if (a[o + 3] === 1) walking++;
+    else if (a[o + 2] === Act.Sleep) sleep++;
+    else if (a[o + 2] === Act.Work) work++;
+  }
+  $('time').textContent = timeLabel(tick);
+  $('census').textContent = `居民 ${a.length / SNAP_STRIDE}｜睡覺 ${sleep}｜上班上學 ${work}｜在路上 ${walking}`;
+}
+
+let toastTimer = 0;
+// toast：畫面上方短暫顯示一行訊息。
+function toast(text: string): void {
+  const el = $('toast'); el.textContent = text; el.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = window.setTimeout(() => el.classList.remove('on'), 3000);
+}
+
+// ===== 效能量測與跑測（?bench=1）=====
+// 跑測：鏡頭從最北的海岸一路平移到最南的大安，記錄每一幀的耗時，結束後算平均 FPS 與最差 1% 的 FPS。
+// 這就是 T1 驗收的「鏡頭可從海岸一路平移到大安」與「內顯 1080p 中畫質 ≥ 40 FPS」。
+const frames: number[] = [];
+let bench: { t0: number; dur: number; times: number[] } | null = params.get('bench') === '1' ? { t0: -1, dur: 40000, times: [] } : null;
+export interface BenchResult { avgFps: number; low1Fps: number; frames: number; width: number; height: number; quality: Quality; maxCalls: number; maxTris: number }
+let benchMax = { calls: 0, tris: 0 };
+
+function runBench(now: number, dt: number): void {
+  if (!bench) return;
+  if (bench.t0 < 0) { if (cur) bench.t0 = now; else return; }   // 等第一張快照到了才開始
+  const k = Math.min(1, (now - bench.t0) / bench.dur);
+  const z = 250 + (MAP_H * CELL_M - 350) * k;   // 北 → 南
+  stage.lookAt(MAP_W * CELL_M / 2 + Math.sin(k * 9) * 150, z, 500);
+  if (now - bench.t0 > 1000) {   // 頭一秒是暖機（著色器編譯、陰影貼圖配置），不計
+    bench.times.push(dt);
+    benchMax.calls = Math.max(benchMax.calls, stage.renderer.info.render.calls);
+    benchMax.tris = Math.max(benchMax.tris, stage.renderer.info.render.triangles);
+  }
+  if (k >= 1) {
+    const ts = bench.times.slice().sort((a, b) => b - a);
+    const avg = ts.reduce((s, v) => s + v, 0) / ts.length;
+    const worst = ts.slice(0, Math.max(1, Math.floor(ts.length / 100)));
+    const r: BenchResult = {
+      avgFps: +(1000 / avg).toFixed(1), low1Fps: +(1000 / (worst.reduce((s, v) => s + v, 0) / worst.length)).toFixed(1), frames: ts.length,
+      width: stage.renderer.domElement.width, height: stage.renderer.domElement.height, quality: stage.quality,
+      maxCalls: benchMax.calls, maxTris: benchMax.tris,
+    };
+    (window as unknown as { __bench: BenchResult }).__bench = r;
+    console.log('[bench]', JSON.stringify(r));
+    toast(`跑測完成：平均 ${r.avgFps} FPS、最差 1% ${r.low1Fps} FPS（${r.width}×${r.height}，畫質${QUALITY[r.quality].label}）`);
+    bench = null;
+  }
+}
+
+// ===== 開場推近（SPEC V2.3 第 3.4 節）=====
+// 先停在書桌上的玻璃球 2.5 秒，再用 3.5 秒推近到「戶外人最多」的建築前（市集、田、聊天圈），停在 90 公尺，並切到 1×，
+// 人的互動才看得清楚。使用者一碰滑鼠、觸控或鍵盤就取消推近（不跟玩家搶鏡頭）。?bench=1 跑測時不推近。
+let intro: { t0: number; from?: [THREE.Vector3, THREE.Vector3]; to?: [THREE.Vector3, THREE.Vector3] } | null = bench ? null : { t0: performance.now() };
+for (const ev of ['pointerdown', 'wheel', 'keydown'] as const) window.addEventListener(ev, () => { intro = null; }, { once: true });
+
+// busiestSpot：目前戶外人最多的建築，回傳那群人的平均位置（世界座標）；沒有人在戶外就回傳士林的中心。
+function busiestSpot(a: Int32Array): THREE.Vector3 {
+  const count = new Map<number, [number, number, number]>();
+  for (let o = 0; o < a.length; o += SNAP_STRIDE) {
+    if (a[o + 3] !== 0) continue;
+    const c = count.get(a[o + 4]) ?? [0, 0, 0];
+    c[0]++; c[1] += a[o]; c[2] += a[o + 1];
+    count.set(a[o + 4], c);
+  }
+  let best: [number, number, number] | null = null;
+  for (const c of count.values()) if (!best || c[0] > best[0]) best = c;
+  if (!best) return new THREE.Vector3(560, 0, 810);
+  const x = best[1] / best[0] / FP * CELL_M, z = best[2] / best[0] / FP * CELL_M;
+  return new THREE.Vector3(x, 0, z);
+}
+
+// runIntro：每幀推進開場鏡頭。
+function runIntro(now: number): void {
+  if (!intro || !cur) return;
+  const t = (now - intro.t0) / 1000;
+  // 開局是清晨 5 點、大家都在睡：先用 64× 快轉到白天 9 點以後（約 1.6 秒），街上有人了才推近
+  const tod = curTick % TICKS_PER_DAY;
+  if (!intro.to && (t < 2.5 || tod < 9 * TICKS_PER_DAY / 24 || tod > 16 * TICKS_PER_DAY / 24)) return;
+  if (!intro.to) {
+    setSpeed(1);   // 推近一開始就切到 1×：推近要 3.5 秒，64× 會直接快轉到晚上
+    intro.t0 = now - 2500;
+    const spot = busiestSpot(cur);
+    const tg = new THREE.Vector3(spot.x, 0, spot.z);
+    intro.from = [stage.camera.position.clone(), stage.controls.target.clone()];
+    intro.to = [tg.clone().add(new THREE.Vector3(0, 55, 72)), tg];
+    return;   // 推近從下一幀開始算時間，避免第一幀跳一大段
+  }
+  const k = THREE.MathUtils.smoothstep(t, 2.5, 6);
+  stage.camera.position.lerpVectors(intro.from![0], intro.to[0], k);
+  stage.controls.target.lerpVectors(intro.from![1], intro.to[1], k);
+  if (k >= 1) intro = null;
+}
+
+// ===== 每幀 =====
+let last = performance.now();
+function frame(now: number): void {
+  const dt = now - last; last = now;
+  frames.push(dt); if (frames.length > 120) frames.shift();
+  runBench(now, dt);
+  runIntro(now);
+  if (cur && prev) {
+    const a = Math.min(1, (now - curAt) / Math.max(16, interval));
+    stage.setTime(FIXED_HOUR >= 0 ? FIXED_HOUR * TICKS_PER_DAY / 24 : prevTick + (curTick - prevTick) * a);
+    stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval);
+  }
+  stage.render();
+  if (DEV) perfPanel();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// perfPanel：開發者模式的效能面板。
+let perfAt = 0;
+function perfPanel(): void {
+  const now = performance.now();
+  if (now - perfAt < 250) return;
+  perfAt = now;
+  const el = $('perf'); el.hidden = false;
+  const avg = frames.reduce((s, v) => s + v, 0) / frames.length;
+  const info = stage.renderer.info.render, c = stage.renderer.domElement;
+  el.textContent = [
+    `FPS ${(1000 / avg).toFixed(1)}（${avg.toFixed(1)} ms）  ${c.width}×${c.height}  畫質${QUALITY[stage.quality].label}`,
+    `draw call ${info.calls}  三角面 ${(info.triangles / 1000).toFixed(0)}k  居民 近 ${stage.people.nearCount}／中 ${stage.people.midCount}／共 ${stage.people.visible}  精模街屋 ${stage.near.active}`,
+    `視角 ${stage.micro > 0.5 ? '微縮' : stage.distance() > 300 ? '城市' : '街景'}  移軸 ${stage.tiltK.toFixed(2)}`,
+    `模擬 ${stepMs.toFixed(3)} ms/tick  速度 ${SPEEDS[speedIdx][0]}  地圖建置 ${buildMs.toFixed(0)} ms`,
+    `鏡頭距離 ${stage.distance().toFixed(0)} m  目標 (${stage.controls.target.x.toFixed(0)}, ${stage.controls.target.z.toFixed(0)})`,
+  ].join('\n');
+}

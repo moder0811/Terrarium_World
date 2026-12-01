@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "batch": "node scripts/batch.ts",
+    "batch:v2": "node scripts/v2batch.ts",
     "endings": "node scripts/endings.ts",
     "growth": "node scripts/growth.ts"
   },

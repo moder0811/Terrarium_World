@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>平行台北</title>
+  <link rel="stylesheet" href="./src/v2/style.css">
+</head>
+<body>
+  <div id="stage"></div>
+
+  <!-- 常駐 HUD：年代時間、速度、居民在做什麼。T2 起換成新聞台風格（SPEC 第 10.1 節） -->
+  <header class="hud">
+    <span id="time">載入中…</span>
+    <span id="census" class="sub"></span>
+    <div class="speeds" id="speeds" role="group" aria-label="快轉速度"></div>
+    <select id="quality" aria-label="畫質"></select>
+  </header>
+
+  <!-- 開發者模式才顯示（SPEC 第 9.5 節）：FPS、draw call、三角面、模擬耗時 -->
+  <pre id="perf" class="perf" hidden></pre>
+  <div id="toast" class="toast" role="status"></div>
+
+  <div class="hint">拖曳平移、右鍵拖曳旋轉、滾輪縮放；方向鍵也能平移。</div>
+
+  <script type="module" src="./src/v2/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,254 @@
+// V2 世界：600 名居民在台北地圖上過日子（T1 第 9 項）。
+// 沿用 V1 的 utility AI（效用評分）：每次手上的事做完，就替幾個候選行動打分數，挑最高分的去做。
+// 地圖、路網、建築每局固定（見 mapgen.ts、town.ts），存檔只存居民與時間，讀檔時用程式重建靜態資料。
+import { hash2, rndInt, rndRange } from '../../sim/rng.ts';
+import type { Rng } from '../../sim/types.ts';
+import { FP, MAP_W, POP, RULES_VERSION, START_TICK, TICKS_PER_DAY, TICKS_PER_HOUR, WALK_FP } from './consts.ts';
+import { DISTRICTS } from './layout.ts';
+import { generateMap, type TaipeiMap } from './mapgen.ts';
+import { buildGraph, RouteCache, type RoadGraph } from './roads.ts';
+import { buildTown, siteCenter, Use, type Town } from './town.ts';
+
+// 居民行動（as const 物件代替 enum）
+export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4 } as const;
+export type ActId = (typeof Act)[keyof typeof Act];
+export const ACT_NAMES = ['在家', '睡覺', '吃飯', '上班上學', '逛街'] as const;
+
+// 身分：依年齡決定。持家的大人不上班（戰後很多家庭是一人在外工作）
+export const Role = { Child: 0, Student: 1, Worker: 2, Homemaker: 3, Elder: 4 } as const;
+export type RoleId = (typeof Role)[keyof typeof Role];
+
+export interface Person {
+  id: number; name: string; age: number; role: RoleId;
+  home: number; work: number; market: number;  // 建築（town.sites）編號；work = −1 表示沒有工作地點
+  shops: number[];                              // 離家第 2、3 近的店（逛街時輪流去，人潮才會分散）
+  wake: number; bed: number;                   // 每天幾點起床、幾點上床（當天第幾個 tick）
+  x: number; y: number;                        // 定點座標（格 × 256）
+  act: ActId;
+  at: number;                                  // 目前所在（或正要前往）的建築
+  from: number;                                // 這一趟的出發建築（讀檔時重建路線用）
+  ri: number;                                  // 走到路線的第幾個轉折點；−1 表示沒有在走路
+  until: number;                               // 手上的事做到第幾個 tick
+  energy: number; hunger: number;              // 0..1000：體力越低越累；飢餓越高越餓
+}
+
+export interface World {
+  version: number; seed: number; tick: number;
+  rng: Rng;
+  people: Person[];
+}
+
+// 靜態資料：地圖、路網、建築、路線快取。每個執行緒只建一次（約 0.3 秒）。
+export interface Static { map: TaipeiMap; graph: RoadGraph; town: Town; cache: RouteCache; schools: number[] }
+let STATIC: Static | null = null;
+
+// getStatic：取得（必要時建立）靜態資料。
+export function getStatic(): Static {
+  if (STATIC) return STATIC;
+  const map = generateMap();
+  const graph = buildGraph(map);
+  const town = buildTown(map, graph);
+  const schools = DISTRICTS.map((_, d) => town.sites.findIndex(s => s.district === d && s.use === Use.School));
+  STATIC = { map, graph, town, cache: new RouteCache(graph), schools };
+  return STATIC;
+}
+
+const SURNAMES = ['陳', '林', '黃', '張', '李', '王', '吳', '劉', '蔡', '楊', '許', '鄭', '謝', '郭', '洪', '曾', '邱', '廖', '賴', '周'];
+const GIVEN = ['金水', '春木', '阿土', '火旺', '添丁', '進財', '秀英', '美玉', '阿嬌', '月娥', '文雄', '國華', '淑貞', '玉蘭', '清風', '明德', '麗珠', '寶珠', '天賜', '素梅', '建國', '振興', '碧霞', '阿滿'];
+
+// dist2：兩棟建築中心的距離平方（格²）。
+function dist2(s: Static, a: number, b: number): number {
+  const A = s.town.sites[a], B = s.town.sites[b];
+  return (A.x - B.x) * (A.x - B.x) + (A.y - B.y) * (A.y - B.y);
+}
+
+// nearest：在候選建築中找離 from 最近的 k 棟，回傳編號陣列（距離相同取編號小的）。
+function nearest(s: Static, from: number, cand: number[], k: number): number[] {
+  return cand.map(c => [dist2(s, from, c), c]).sort((p, q) => p[0] - q[0] || p[1] - q[1]).slice(0, k).map(p => p[1]);
+}
+
+// createWorld：依種子安排 600 名居民：各城區照比例分配住家，一戶 3–6 人，依年齡決定身分，再配工作地點與常去的店。
+export function createWorld(seed: number): World {
+  const st = getStatic();
+  const rng: Rng = { s: seed };
+  const sites = st.town.sites;
+  const shops = sites.map((_, i) => i).filter(i => sites[i].use === Use.Shop);
+  const jobs = sites.map((_, i) => i).filter(i => sites[i].use === Use.Shop || sites[i].use === Use.Workshop || sites[i].use === Use.Field);
+  const people: Person[] = [];
+  let left = POP;
+  DISTRICTS.forEach((ds, d) => {
+    // 這區的住家，用亂數洗牌（Fisher–Yates）決定哪幾戶有人住
+    const homes = sites.map((_, i) => i).filter(i => sites[i].district === d && sites[i].use === Use.House);
+    // 這區一間住家都沒有（地形改了蓋不下）：名額留給下一區，最後一區吃下剩餘名額
+    if (!homes.length) return;
+    const quota = d === DISTRICTS.length - 1 ? left : Math.min(left, Math.round(POP * ds.homeShare / 100));
+    left -= quota;
+    for (let i = homes.length - 1; i > 0; i--) { const j = rndInt(rng, i + 1); [homes[i], homes[j]] = [homes[j], homes[i]]; }
+    let placed = 0, hk = 0;
+    while (placed < quota) {
+      const home = homes[hk++ % homes.length];
+      const size = Math.min(quota - placed, rndRange(rng, 3, 6));
+      const surname = SURNAMES[rndInt(rng, SURNAMES.length)];
+      for (let m = 0; m < size; m++) {
+        // 前兩位是大人，其餘年齡隨機（小孩、青少年、長輩都有）
+        const age = m < 2 ? rndRange(rng, 24, 55) : rndRange(rng, 0, 80);
+        let role: RoleId = age < 6 ? Role.Child : age < 18 ? Role.Student : age >= 65 ? Role.Elder : Role.Worker;
+        if (role === Role.Worker && m === 1 && rndInt(rng, 100) < 60) role = Role.Homemaker;
+        let work = -1;
+        if (role === Role.Worker) { const near = nearest(st, home, jobs, 8); work = near[rndInt(rng, near.length)]; }
+        if (role === Role.Student) work = st.schools[d];
+        const near3 = nearest(st, home, shops, 3);
+        const market = near3[0] ?? home;
+        const c = siteCenter(sites[home]);
+        people.push({
+          id: people.length, name: surname + GIVEN[rndInt(rng, GIVEN.length)], age, role, home, work, market, shops: near3.slice(1),
+          wake: 5 * TICKS_PER_HOUR + rndInt(rng, 2 * TICKS_PER_HOUR), bed: 21 * TICKS_PER_HOUR + rndInt(rng, 2 * TICKS_PER_HOUR + 15),
+          x: (c % MAP_W) * FP + FP / 2, y: ((c / MAP_W) | 0) * FP + FP / 2,
+          act: Act.Sleep, at: home, from: home, ri: -1, until: 0, energy: 700, hunger: 300,
+        });
+        placed++;
+      }
+    }
+  });
+  const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people };
+  for (const p of people) p.until = START_TICK + ((p.wake - START_TICK + TICKS_PER_DAY) % TICKS_PER_DAY);
+  return w;
+}
+
+// ===== 路線 =====
+// 一趟路 = 出發建築中心 → 出發門口 → 路網 → 目的地門口 → 目的地中心。中間那段從快取拿，前後各補一格。
+const routes = new WeakMap<Person, Int32Array>();   // 正在走的路線不存進存檔，讀檔時用 from、at 重算
+
+// routeOf：取得居民這一趟的轉折點序列（格子編號）。
+function routeOf(st: Static, p: Person): Int32Array {
+  let r = routes.get(p);
+  if (r) return r;
+  const A = st.town.sites[p.from], B = st.town.sites[p.at];
+  const mid = st.cache.get(A.door, B.door) ?? new Int32Array([A.door, B.door]); // 理論上都連通（門口只接主連通區塊）
+  r = new Int32Array(mid.length + 2);
+  r[0] = siteCenter(A); r.set(mid, 1); r[r.length - 1] = siteCenter(B);
+  routes.set(p, r);
+  return r;
+}
+
+// go：出發前往某棟建築，到了之後做 act 直到 until。已經在那裡就直接開始做。
+function go(p: Person, site: number, act: ActId, until: number): void {
+  p.act = act; p.until = until;
+  if (p.at === site && p.ri < 0) return;
+  p.from = p.at; p.at = site; p.ri = 0;
+  routes.delete(p);
+}
+
+// walk：沿路線走一個 tick 的距離（WALK_FP），走完整條路線就把 ri 設回 −1。
+function walk(st: Static, p: Person): void {
+  const r = routeOf(st, p);
+  let budget = WALK_FP;
+  while (budget > 0 && p.ri < r.length) {
+    const c = r[p.ri];
+    const tx = (c % MAP_W) * FP + FP / 2, ty = ((c / MAP_W) | 0) * FP + FP / 2;
+    const dx = tx - p.x, dy = ty - p.y, d = Math.sqrt(dx * dx + dy * dy);
+    if (d <= budget) { p.x = tx; p.y = ty; budget -= Math.floor(d); p.ri++; }
+    else { p.x += Math.round(dx * budget / d); p.y += Math.round(dy * budget / d); budget = 0; }
+  }
+  if (p.ri >= r.length) { p.ri = -1; routes.delete(p); }
+}
+
+// ===== 決策（utility AI）=====
+const H = TICKS_PER_HOUR;
+// 上班時段（當天第幾個 tick）：學生 7:30–15:30，農夫 6:00–16:00，其他 8:00–17:00
+function shift(st: Static, p: Person): [number, number] {
+  if (p.role === Role.Student) return [7 * H + H / 2, 15 * H + H / 2];
+  if (p.work >= 0 && st.town.sites[p.work].use === Use.Field) return [6 * H, 16 * H];
+  return [8 * H, 17 * H];
+}
+
+// decide：手上的事做完了，替候選行動打分數，挑最高分的。分數表見下方註解。
+function decide(st: Static, w: World, p: Person): void {
+  const tod = w.tick % TICKS_PER_DAY, day = (w.tick / TICKS_PER_DAY) | 0, base = w.tick - tod;
+  const night = tod >= p.bed || tod < p.wake;
+  // 睡覺：時間到了 1000 分；白天體力見底也會想補眠
+  const sSleep = night ? 1000 : p.energy < 150 ? 600 : 0;
+  // 上班上學：在時段內 800 分；每 6 天輪休 1 天（依編號錯開，街上不會整城同一天放假）
+  const [s0, s1] = shift(st, p);
+  const dayOff = (day + p.id) % 6 === 0 && p.role === Role.Worker;
+  const sWork = p.work >= 0 && !dayOff && tod >= s0 && tod < s1 - H / 2 ? 800 : 0;
+  // 吃飯：越餓分數越高
+  const sEat = p.hunger > 550 ? p.hunger - 100 : 0;
+  // 逛街：傍晚與放假時想出門走走，加一點每天不同的隨機性（hash，不耗亂數流）
+  const evening = tod >= 17 * H && tod < p.bed - H / 2;
+  const sLeisure = (evening || (!night && (dayOff || p.role === Role.Elder || p.role === Role.Homemaker))) ? 300 + hash2(p.id, day, tod >> 4) % 300 : 0;
+  const sIdle = 250;
+
+  const best = Math.max(sSleep, sWork, sEat, sLeisure, sIdle);
+  if (best === sSleep) {
+    const wakeAt = base + p.wake + (tod >= p.wake ? TICKS_PER_DAY : 0);
+    go(p, p.home, Act.Sleep, night ? wakeAt : w.tick + 2 * H);
+  } else if (best === sWork) go(p, p.work, Act.Work, base + s1);
+  else if (best === sEat) {
+    // 在家附近就回家吃，在外面就去常去的店吃
+    const where = p.at === p.home || p.ri >= 0 ? p.home : p.market;
+    go(p, where, Act.Eat, w.tick + 15);
+  } else if (best === sLeisure) {
+    // 逛街地點：常去的店、離家近的另外兩間店之一，或學校前的空地（每天依雜湊換，不耗亂數流）
+    // [舊代碼備查 2026-12-01] 原本三分之二去學校：整區的人擠到同一所學校前，畫面上圍成一個大圓圈
+    const r3 = hash2(p.id, day, 99) % 4;
+    const pick = r3 === 0 ? st.schools[st.town.sites[p.home].district] : r3 === 1 ? p.market : p.shops[r3 - 2] ?? p.market;
+    go(p, pick >= 0 ? pick : p.market, Act.Leisure, Math.min(w.tick + H + rndInt(w.rng, H), base + p.bed));
+  } else go(p, p.home, Act.Idle, w.tick + H / 2 + rndInt(w.rng, H / 2));
+}
+
+// step：模擬往前推進 1 個 tick。
+export function step(w: World): void {
+  const st = getStatic();
+  w.tick++;
+  for (const p of w.people) {
+    // 需求：每 tick 餓一點；睡著時體力回升，醒著時下降；吃飯時飢餓快速下降
+    p.hunger = Math.min(1000, p.hunger + 1);
+    if (p.ri >= 0) { walk(st, p); p.energy = Math.max(0, p.energy - 1); continue; }
+    if (p.act === Act.Sleep) p.energy = Math.min(1000, p.energy + 2); else p.energy = Math.max(0, p.energy - 1);
+    if (p.act === Act.Eat) p.hunger = Math.max(0, p.hunger - 40);
+    if (w.tick >= p.until) decide(st, w, p);
+  }
+}
+
+// runTicks：連續推進 n 個 tick。
+export function runTicks(w: World, n: number): void { for (let k = 0; k < n; k++) step(w); }
+
+// ===== 存檔、雜湊、快照 =====
+// serialize：只存會變的部分（時間、亂數狀態、居民），地圖與建築讀檔時重建。
+export function serialize(w: World): string { return JSON.stringify(w); }
+
+// deserialize：讀檔；規則版本不同直接拒絕（V1 存檔、舊版 V2 存檔都不相容）。
+export function deserialize(text: string): World {
+  const w = JSON.parse(text) as World;
+  if (w.version !== RULES_VERSION) throw new Error(`存檔的規則版本是 ${w.version}，目前是 ${RULES_VERSION}，無法讀取`);
+  return w;
+}
+
+// hashWorld：世界狀態的雜湊（FNV-1a），重播驗證與測試用。
+export function hashWorld(w: World): string {
+  let x = 0x811c9dc5;
+  const mix = (v: number) => { x ^= v | 0; x = Math.imul(x, 0x01000193); };
+  mix(w.tick); mix(w.rng.s);
+  for (const p of w.people) { mix(p.x); mix(p.y); mix(p.act); mix(p.at); mix(p.from); mix(p.ri); mix(p.until); mix(p.energy); mix(p.hunger); }
+  return (x >>> 0).toString(16).padStart(8, '0');
+}
+
+export const SNAP_STRIDE = 6;   // 快照裡每位居民佔幾個整數：x、y、行動、旗標、所在建築、身分
+// 旗標：1 = 走在路上；2 = 在室內（畫面不畫）；0 = 在戶外做事（畫面依行動與建築擺出聊天圈、攤販、下田）
+// [舊代碼備查 2026-12-01] 原本 SNAP_STRIDE = 4（x、y、行動、旗標），上班一律算室內；T1.7 要畫出下田、顧攤、聊天，
+// 所以多傳所在建築與身分，下田與顧攤改成戶外。
+
+// makeSnapshot：把畫面需要的資料打包成一個型別陣列，傳給主執行緒時可以「轉交」不用複製。
+export function makeSnapshot(w: World): { tick: number; people: Int32Array } {
+  const sites = getStatic().town.sites;
+  const a = new Int32Array(w.people.length * SNAP_STRIDE);
+  w.people.forEach((p, k) => {
+    const o = k * SNAP_STRIDE, use = sites[p.at].use;
+    const outdoorWork = p.act === Act.Work && (use === Use.Field || use === Use.Shop);
+    a[o] = p.x; a[o + 1] = p.y; a[o + 2] = p.act;
+    a[o + 3] = p.ri >= 0 ? 1 : (p.act === Act.Leisure || outdoorWork) ? 0 : 2;
+    a[o + 4] = p.at; a[o + 5] = p.role;
+  });
+  return { tick: w.tick, people: a };
+}

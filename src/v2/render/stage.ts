@@ -1,0 +1,243 @@
+// V2 舞台：渲染器、透視鏡頭、地圖式鏡頭控制、日夜光線、霧、畫質檔，以及混合視角（SPEC 第 3.4 節）。
+// 混合視角：鏡頭 300 公尺內是寫實街景；越拉越遠，移軸景深（tilt-shift，讓畫面像微縮模型的模糊效果）慢慢加強；
+// 1,800 公尺以上玻璃球、書桌、房間浮現，整座台北變成桌上的模型。
+import * as THREE from 'three';
+import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { HorizontalTiltShiftShader } from 'three/examples/jsm/shaders/HorizontalTiltShiftShader.js';
+import { VerticalTiltShiftShader } from 'three/examples/jsm/shaders/VerticalTiltShiftShader.js';
+import { CELL_M, MAP_H, MAP_W, TICKS_PER_DAY } from '../sim/consts.ts';
+import type { TaipeiMap } from '../sim/mapgen.ts';
+import type { Town } from '../sim/town.ts';
+import { NearHouses } from './nearHouses.ts';
+import { People } from './people.ts';
+import { Props } from './props.ts';
+import { Room } from './room.ts';
+import { heightAt, Terrain } from './terrain.ts';
+import { SPECIES, TownView, type Species } from './town.ts';
+
+export type Quality = 'low' | 'mid' | 'high';
+// 畫質表（SPEC 第 12.6 節，表驅動）：像素比上限、陰影開關、陰影貼圖大小、陰影涵蓋範圍（公尺）、移軸景深
+export const QUALITY: Record<Quality, { pr: number; shadow: boolean; shadowMap: number; shadowRange: number; tilt: boolean; label: string }> = {
+  low: { pr: 1, shadow: false, shadowMap: 1024, shadowRange: 0, tilt: false, label: '低' },
+  mid: { pr: 1, shadow: true, shadowMap: 2048, shadowRange: 260, tilt: true, label: '中' },
+  high: { pr: 1.5, shadow: true, shadowMap: 4096, shadowRange: 520, tilt: true, label: '高' },
+};
+
+// detectQuality：觸控裝置用低；偵測到獨立顯示卡用高；其他（內顯筆電）用中。
+export function detectQuality(renderer: THREE.WebGLRenderer): Quality {
+  if (matchMedia('(pointer: coarse)').matches) return 'low';
+  const gl = renderer.getContext();
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+  return /nvidia|geforce|rtx|gtx|radeon rx/i.test(name) ? 'high' : 'mid';
+}
+
+const MAP_X = MAP_W * CELL_M, MAP_Z = MAP_H * CELL_M;   // 地圖大小（公尺）：1024 × 1536
+// 三段視角的距離門檻（SPEC 第 3.4 節）
+// [舊代碼備查 2026-12-01] 原本 { street: 300, micro: 1800, max: 16000 }，配 512 × 768 的地圖；V2.2 地圖縮小後微縮門檻跟著降
+// V2.3：微距 150 公尺內、全景 800 公尺以上（SPEC 第 3.4 節）
+export const VIEW = { street: 150, micro: 800, max: 8000 };
+const ROOM_COLOR = new THREE.Color('#2a211b');
+
+export class Stage {
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera;
+  controls: MapControls;
+  terrain: Terrain;
+  town: TownView;
+  near: NearHouses;
+  props: Props;
+  people: People;
+  room = new Room();
+  quality: Quality = 'mid';
+  micro = 0;                       // 微縮程度 0..1（效能面板與 HUD 用）
+  tiltK = 0;                       // 目前的移軸模糊強度
+  private map: TaipeiMap;
+  private sun = new THREE.DirectionalLight('#fff1dc', 2.6);
+  private hemi = new THREE.HemisphereLight('#c4d8ff', '#4a3d2c', 0.9);
+  private fog = new THREE.Fog('#b9c7d3', 900, 4200);
+  private sky = new THREE.Color();
+  private bg = new THREE.Color();
+  private composer: EffectComposer;
+  private hTilt: ShaderPass;
+  private vTilt: ShaderPass;
+
+  constructor(host: HTMLElement, map: TaipeiMap, town: Town, population: number) {
+    this.map = map;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // 統計（draw call、三角面）改成每幀手動歸零：後製有好幾道繪製，自動歸零的話只會留下最後一道的數字
+    this.renderer.info.autoReset = false;
+    host.appendChild(this.renderer.domElement);
+    this.scene.fog = this.fog;
+    this.scene.background = this.bg;
+
+    this.camera = new THREE.PerspectiveCamera(45, 1, 2, 9000);
+    this.controls = new MapControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.minDistance = 20; this.controls.maxDistance = VIEW.max;
+    this.controls.maxPolarAngle = 1.3;          // 不讓鏡頭壓到水平線以下
+    this.controls.zoomToCursor = true;          // 滾輪往滑鼠指的地方縮放，找東西比較快
+    this.controls.listenToKeyEvents(window);    // 方向鍵平移
+    // 開場：微縮視角（SPEC V2.2 第 3.4 節），從斜上方看書桌上的玻璃球
+    this.lookAt(MAP_X / 2, MAP_Z / 2, 5200);
+
+    this.sun.castShadow = true;
+    this.scene.add(this.sun, this.sun.target, this.hemi);
+    this.terrain = new Terrain(map);
+    this.town = new TownView(map, town);
+    this.near = new NearHouses(this.town.rows, town);
+    this.props = new Props(map, town);
+    this.people = new People(map, town, population);
+    this.scene.add(this.terrain.group, this.town.group, this.near.group, this.props.group, this.people.group, this.room.group);
+
+    // 後製：一般繪製 → 水平移軸模糊 → 垂直移軸模糊 → 色調輸出。模糊強度是 0 時整條後製都跳過，直接畫（省 2–3 ms）
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.hTilt = new ShaderPass(HorizontalTiltShiftShader);
+    this.vTilt = new ShaderPass(VerticalTiltShiftShader);
+    this.hTilt.uniforms.r.value = this.vTilt.uniforms.r.value = 0.5;   // 對焦在畫面中央那條水平帶
+    this.composer.addPass(this.hTilt); this.composer.addPass(this.vTilt);
+    this.composer.addPass(new OutputPass());
+    window.addEventListener('resize', () => this.resize());
+  }
+
+  // loadModels：載入 Blender 精模（紅磚街屋、人物近景與中景）。缺檔或失敗都維持程式生成的模型。
+  async loadModels(base: string): Promise<void> {
+    await Promise.all([
+      this.near.load(base + 'house.redbrick.intact.lod0.glb'),
+      this.people.load(base + 'human.man_mid.postwar1.lod0.glb', base + 'human.man_mid.postwar1.lod1.glb', 600),
+      this.loadTrees(base),
+    ]);
+  }
+
+  // loadTrees：載入四種樹的近景、遠景精模，交給 TownView 換掉佔位樹。任一檔失敗就維持佔位樹。
+  private async loadTrees(base: string): Promise<void> {
+    try {
+      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+      const loader = new GLTFLoader();
+      const mesh = async (url: string) => {
+        const g = await loader.loadAsync(url);
+        let found: THREE.Mesh | null = null;
+        g.scene.traverse(o => { if ((o as THREE.Mesh).isMesh && !found) found = o as THREE.Mesh; });
+        if (!found) throw new Error(url + ' 裡沒有網格');
+        return found as THREE.Mesh;
+      };
+      const entries = await Promise.all(SPECIES.map(async sp => [sp, await Promise.all([mesh(`${base}plant.${sp}.default.lod0.glb`), mesh(`${base}plant.${sp}.default.lod1.glb`)])] as const));
+      this.town.useTreeModels(this.map, Object.fromEntries(entries) as Record<Species, [THREE.Mesh, THREE.Mesh]>);
+    } catch (err) { console.warn('[trees] 樹木精模載入失敗，維持佔位樹', err); }
+  }
+
+  // lookAt：鏡頭對準世界座標 (x, z)，距離 dist 公尺，從南方斜上方往北看。
+  lookAt(x: number, z: number, dist: number): void {
+    const y = heightAt(this.map, x, z);
+    this.controls.target.set(x, y, z);
+    this.camera.position.set(x, y + dist * 0.7, z + dist * 0.71);
+    this.controls.update();
+  }
+
+  // setQuality：切換畫質檔。
+  setQuality(q: Quality): void {
+    this.quality = q;
+    const Q = QUALITY[q];
+    this.renderer.setPixelRatio(Math.min(Q.pr, window.devicePixelRatio));
+    this.sun.castShadow = Q.shadow;
+    if (Q.shadow) {
+      this.sun.shadow.mapSize.set(Q.shadowMap, Q.shadowMap);
+      this.sun.shadow.map?.dispose(); this.sun.shadow.map = null;   // 換尺寸要丟掉舊的陰影貼圖，下一幀重建
+      const c = this.sun.shadow.camera;
+      c.left = c.bottom = -Q.shadowRange; c.right = c.top = Q.shadowRange; c.near = 10; c.far = 3000;
+      c.updateProjectionMatrix();
+      this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.6;
+    }
+    this.resize();
+  }
+
+  resize(): void {
+    const el = this.renderer.domElement.parentElement!;
+    this.renderer.setSize(el.clientWidth, el.clientHeight);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(el.clientWidth, el.clientHeight);
+    this.camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
+    this.camera.updateProjectionMatrix();
+  }
+
+  // setTime：依一天中的時刻擺太陽、調光線與天空顏色。tick 可以是小數（內插出來的時間）。
+  // 太陽角度用 Math.sin/cos 沒關係：這是畫面，不是模擬，不影響確定性。
+  setTime(tick: number): void {
+    const t = (tick % TICKS_PER_DAY) / TICKS_PER_DAY;          // 0 = 午夜，0.5 = 正午
+    const ang = (t - 0.25) * Math.PI * 2;                       // 6 點日出、18 點日落
+    const elev = Math.sin(ang);                                 // 太陽高度：−1..1
+    const day = THREE.MathUtils.smoothstep(elev, -0.12, 0.25);  // 0 = 夜，1 = 白天，日出日落時平滑過渡
+    const dusk = Math.max(0, 1 - Math.abs(elev) / 0.3) * (elev > -0.15 ? 1 : 0);   // 晨昏的橘色
+    this.sun.intensity = 2.8 * day;
+    this.sun.color.setRGB(1, 0.92 - dusk * 0.25, 0.85 - dusk * 0.4);
+    this.hemi.intensity = 0.45 + 0.55 * day;   // 夜裡留一點月光天光，城市輪廓還看得出來（T2 再加路燈與窗光）
+    this.sky.setRGB(0.07 + 0.66 * day + dusk * 0.2, 0.09 + 0.7 * day + dusk * 0.06, 0.16 + 0.68 * day);
+    // 太陽跟著鏡頭目標走：陰影只畫鏡頭附近（SPEC 第 12.5 節），範圍外的東西不用進陰影貼圖
+    const tg = this.controls.target, sunDir = new THREE.Vector3(Math.cos(ang) * 0.8, Math.max(0.15, elev), -0.45).normalize();
+    this.sun.position.copy(tg).addScaledVector(sunDir, 1200);
+    this.sun.target.position.copy(tg);
+  }
+
+  // clampTarget：鏡頭目標不能拖出地圖，並貼著地面高度（拖過山時鏡頭跟著升高）；鏡頭本身不能鑽進山裡。
+  private clampTarget(): void {
+    const tg = this.controls.target, cam = this.camera.position;
+    const cx = THREE.MathUtils.clamp(tg.x, 0, MAP_X), cz = THREE.MathUtils.clamp(tg.z, 0, MAP_Z);
+    const dx = cx - tg.x, dz = cz - tg.z;
+    const gy = heightAt(this.map, cx, cz), dy = gy - tg.y;
+    tg.set(cx, tg.y + dy * 0.2, cz);           // 高度慢慢跟上，不會因為拖過一棟樓就跳一下
+    cam.x += dx; cam.z += dz; cam.y += dy * 0.2;
+    const ground = heightAt(this.map, THREE.MathUtils.clamp(cam.x, 0, MAP_X), THREE.MathUtils.clamp(cam.z, 0, MAP_Z));
+    if (cam.y < ground + 8) cam.y = ground + 8;
+  }
+
+  // applyView：依鏡頭距離套用混合視角：深度範圍、霧、背景、移軸強度、玻璃球與房間的淡入。
+  private applyView(): void {
+    const d = this.distance();
+    this.micro = THREE.MathUtils.smoothstep(d, VIEW.micro, VIEW.micro * 2.2);
+    // 深度範圍跟著距離縮放：近看時 near 小（不會切到眼前的房子），拉到十幾公里時 near 變大，深度緩衝的精度才夠
+    this.camera.near = Math.max(1, d / 250);
+    this.camera.far = d * 4 + 12000;
+    this.camera.updateProjectionMatrix();
+    // 霧：街景與城市視角照常有遠霧；拉遠到微縮時霧往後退到看不見（桌上的模型不會起霧）
+    this.fog.near = 900 + d * 0.8 + this.micro * 1e6;
+    this.fog.far = 4200 + d * 1.5 + this.micro * 1e6;
+    this.fog.color.copy(this.sky);
+    this.bg.copy(this.sky).lerp(ROOM_COLOR, this.micro);
+    // 移軸：300 公尺內不開；之後依距離加強，微縮視角最強
+    // [舊代碼備查 2026-12-01] 原本 clamp((d − 300) / 2500) × 2.6：2,600 公尺時整個畫面糊成一片，城市視角看不清楚；
+    // 改成 600 公尺才開始、到 6,000 公尺才最強，最強也降到 1.8。
+    // [舊代碼備查 2026-12-01] V2.2 是「越遠越強」：smoothstep(d, 300, 3200) × 1.8，近看完全清晰。
+    // V2.3 改成微距攝影的淺景深：鏡頭越近模糊越強（近拍模型的質感），拉遠看全景時減弱；看玻璃球時維持中等。
+    this.tiltK = !QUALITY[this.quality].tilt ? 0
+      : d < VIEW.micro ? THREE.MathUtils.lerp(1.6, 0.6, THREE.MathUtils.smoothstep(d, 40, VIEW.micro)) : 1.0;
+    const w = this.renderer.domElement.width, h = this.renderer.domElement.height;
+    this.hTilt.uniforms.h.value = this.tiltK / w;
+    this.vTilt.uniforms.v.value = this.tiltK / h;
+    const hour = new Date().getHours();
+    this.room.update(this.micro, hour);
+  }
+
+  // render：每幀呼叫。people 的內插在 main 裡先做好。
+  render(): void {
+    this.controls.update();
+    this.clampTarget();
+    this.applyView();
+    this.town.update(this.camera);
+    this.props.update(this.camera);
+    this.near.update(this.controls.target, this.distance());
+    this.renderer.info.reset();
+    if (this.tiltK > 0.01) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+  }
+
+  // distance：鏡頭到目標的距離（公尺）。
+  distance(): number { return this.camera.position.distanceTo(this.controls.target); }
+}

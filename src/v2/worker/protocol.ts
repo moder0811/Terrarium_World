@@ -1,0 +1,14 @@
+// V2 主執行緒與模擬 Worker 之間的訊息格式。兩邊不共用記憶體，只靠這些訊息溝通（沿用 V1 的做法）。
+
+// 主執行緒 → Worker
+export type ToWorker =
+  | { type: 'init'; seed: number }
+  | { type: 'speed'; ticksPerSec: number }
+  | { type: 'save' }
+  | { type: 'load'; data: string };
+
+// Worker → 主執行緒
+export type ToMain =
+  | { type: 'snapshot'; tick: number; people: Int32Array; stepMs: number; ticksPerSec: number }
+  | { type: 'saved'; data: string; tick: number }
+  | { type: 'error'; text: string };

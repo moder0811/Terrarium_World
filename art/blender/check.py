@@ -33,6 +33,7 @@ BUDGET = {
     'landmark.tower101.': 150000,
     'vehicle.': 20000,
     'prop.': 3000,
+    'plant.': 3000,           # 2026-12-01 新增：樹木（SPEC V2.3 模型鐵道風樹木），原本表上沒有這一類，驗收一律判 FAIL
 }
 MAX_BYTES = 15 * 1024 * 1024
 
@@ -106,8 +107,11 @@ def check_one(path, sample, manifest):
     res.append(('3 原點與比例', 'PASS' if ok3 else 'FAIL',
                 f'最低點 z={zmin:.3f}、原點在外框內={origin_in}、寬 {w:.2f} 深 {d:.2f} 高 {zmax - zmin:.2f} 公尺'))
 
-    if key.startswith('human.'):
-        # 人物另外檢查：有骨架蒙皮、有 walk 與 run 兩段動作（素材規格書第三節 5）
+    # [舊代碼備查 2026-12-02] 原本條件是 key.startswith('human.')，所有人物檔都要有骨架與動作；
+    # 但素材規格書第三節 6 的中景、遠景（lod1、lod2）是實例化繪製的靜態簡模，本來就沒有骨架，
+    # 所以只檢查近景 lod0（使用者 2026-12-02 同意放寬）。
+    if key.startswith('human.') and key.endswith('.lod0'):
+        # 人物近景另外檢查：有骨架蒙皮、有 walk 與 run 兩段動作（素材規格書第三節 5）
         anims = sorted(a.get('name', '?') for a in js.get('animations', []))
         skins = len(js.get('skins', []))
         need = {'walk', 'run'}
