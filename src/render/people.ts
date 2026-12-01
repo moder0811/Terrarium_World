@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ResidentView, Snapshot } from '../sim/snapshot.ts';
 import { Act, FP, GRID } from '../sim/types.ts';
+import { MAX_POP } from '../sim/world.ts';
 import { cellX, cellZ, fpToWorld, mmToY } from './terrain.ts';
 
 // 每一家的衣服顏色（同一間房子同色，遠看就分得出是一家人）
@@ -87,11 +88,16 @@ export class People {
 
   constructor(residents: ResidentView[], h: Int32Array, plaza: number) {
     this.h = h; this.plaza = plaza;
-    const n = residents.length;
+    // 第 6 階段人口會從 204 長到最多 MAX_POP（402）：InstancedMesh 一開始就配足上限的容量，
+    // 實際要畫幾個由 mesh.count 控制（多出來的實例不送進 GPU），新生兒出現時才補上骨架與顏色。
+    // [舊代碼備查 2026-12-01] 原本容量 = 開局人數，人口不會超過開局，所以不用預留。
+    // const n = residents.length;
+    const n = Math.max(MAX_POP, residents.length);
     // 所有部位共用一個白色材質，顏色改由每個實例的 instanceColor 決定
     const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85 });
     const make = (geo: THREE.BufferGeometry, per: number, anchors: (f: Figure) => THREE.Object3D[]): Part => {
       const mesh = new THREE.InstancedMesh(geo, mat, n * per);
+      mesh.count = 0; // 由 addFigures 依實際人數調高
       mesh.castShadow = true;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.frustumCulled = false; // 實例會到處走，用整體包圍盒裁切會誤判
@@ -109,9 +115,19 @@ export class People {
       // [舊代碼備查 2026-12-01] 原本頭 12×10 段、軀幹 4×8、手腳 3×6；40 人時無所謂，204 人時居民占全場約 20 萬個三角形。
       // torso (0.075, 0.13, 4, 8)、skull (12, 10)、hair (12, 8)、arm (3, 6)、leg (3, 6)、sack (8, 6)
     };
+    this.addFigures(residents);
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 32), new THREE.MeshBasicMaterial({ color: '#ffd27a', transparent: true, opacity: 0.9, depthTest: false }));
+    this.ring.rotation.x = -Math.PI / 2; this.ring.visible = false; this.ring.renderOrder = 9;
+    this.group.add(this.ring);
+  }
+
+  // addFigures：替還沒有骨架的居民（開局全部、之後是新生兒）建立骨架與各部位顏色，並把每種部位的繪製數量調到目前人數。
+  // 顏色寫在 instanceColor 裡，同一個位置之後換人（過世者的位置給新生兒）不會重設，和第 5 階段一樣。
+  private addFigures(residents: ResidentView[]): void {
     const hairs = ['#2b1d14', '#4a3020', '#1c1c1c', '#6b4a2b', '#8c8070'];
     const c = new THREE.Color();
-    residents.forEach((r, i) => {
+    for (let i = this.figures.length; i < residents.length; i++) {
+      const r = residents[i];
       const f = new Figure(r);
       this.figures.push(f);
       this.group.add(f.root);
@@ -122,10 +138,11 @@ export class People {
       this.parts.hair.mesh.setColorAt(i, c.set(r.age > 52 ? hairs[4] : hairs[r.id % 4]));
       this.parts.leg.mesh.setColorAt(i * 2, c.set('#4a3f33')); this.parts.leg.mesh.setColorAt(i * 2 + 1, c);
       this.parts.sack.mesh.setColorAt(i, c.set('#d9b25a'));
-    });
-    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 32), new THREE.MeshBasicMaterial({ color: '#ffd27a', transparent: true, opacity: 0.9, depthTest: false }));
-    this.ring.rotation.x = -Math.PI / 2; this.ring.visible = false; this.ring.renderOrder = 9;
-    this.group.add(this.ring);
+    }
+    for (const part of Object.values(this.parts)) {
+      part.mesh.count = this.figures.length * part.per;
+      if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
+    }
   }
 
   private worldPos(r: ResidentView, out: THREE.Vector3): THREE.Vector3 {
@@ -143,9 +160,10 @@ export class People {
   update(prev: Snapshot, cur: Snapshot, alpha: number, dt: number, time: number, camYaw: number, fast: boolean): void {
     const a = new THREE.Vector3(), b = new THREE.Vector3();
     const plaza = new THREE.Vector3(cellX(this.plaza % GRID), 0, cellZ((this.plaza / GRID) | 0));
+    if (cur.residents.length > this.figures.length) this.addFigures(cur.residents);
     cur.residents.forEach((r, i) => {
       const f = this.figures[i];
-      const p = prev.residents[i];
+      const p = prev.residents[i] ?? r; // 剛出生、上一張快照還沒有這個人：直接用這一張的位置
       // 睡覺、在工作場所裡上班的人都在屋內，不畫
       const asleep = !r.alive || ((r.act === Act.Sleep || r.act === Act.Work || r.act === Act.Shelter) && !r.moving && !r.looking);
       f.root.visible = !asleep;

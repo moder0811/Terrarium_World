@@ -3,7 +3,7 @@ import { assignStaff, BUILDINGS } from './era.ts';
 import { hash2, rndRange, rndInt } from './rng.ts';
 import {
   Act, AREA_NAMES, CELLS, CROP_RIPE, FP, GRID, Kind, RADIUS, RULES_VERSION, START_TICK,
-  type Building, type House, type Resident, type World,
+  type Building, type House, type Lot, type Resident, type World,
 } from './types.ts';
 
 // 格子座標與索引互轉。索引 = y * GRID + x。
@@ -39,8 +39,11 @@ const SURNAMES = ['石', '林', '禾', '江', '葉', '谷', '田', '溪', '岩',
 const GIVEN = ['朗', '穗', '苗', '實', '藤', '芽', '桐', '沙', '霖', '楓', '麻', '豆', '杉', '雀', '泉', '栗', '蘆', '果', '陶', '絲',
   '禾', '晴', '秧', '粟', '蔓', '荷', '葵', '藍', '菱', '蓮', '岫', '汀', '湄', '漁', '樵', '耘', '稷', '黍', '芹', '茗'];
 
-export const HOUSE_COUNT = 34;
+export const HOUSE_COUNT = 34;   // 開局的房子數
 export const PER_HOUSE = 6;
+// 第 6 階段：人口上限由 204 提高到 402。開局仍是 34 戶 204 人，其餘 33 間是預留建地，人口成長時才蓋。
+export const MAX_HOUSES = 67;
+export const MAX_POP = MAX_HOUSES * PER_HOUSE;
 // 廣場、穀倉的位置（格座標；建築是 2×2 格，座標是左上角）。都在東邊高台上；房子依離廣場的遠近自動排。
 const PLAZA_POS: [number, number] = [60, 48];
 const GRANARY_POS: [number, number] = [62, 40];
@@ -126,6 +129,17 @@ export function createWorld(seed: number): World {
     const t = buildings.length;
     buildings.push({ type: t, cell: idx(x, y), door, progress: 0, built: t === 0 });
   }
+  // 民房建地：工作場所之後，再依離廣場的遠近預留 MAX_HOUSES - HOUSE_COUNT 塊（離廣場越近越先蓋，城市由內往外長）。
+  // 和工作場所一樣開局就占住，路線從第一天起就固定，之後動工不會把走在上面的人關進牆裡。
+  const lots: Lot[] = [];
+  for (const [, x, y] of spots.slice(HOUSE_COUNT)) {
+    if (lots.length === MAX_HOUSES - HOUSE_COUNT) break;
+    if (![0, 1, 2, 3].every(k => free(x + (k & 1), y + (k >> 1)))) continue;
+    const door = doorOf(x, y);
+    if (!free(cx(door), cy(door))) continue;
+    occupy(x, y);
+    lots.push({ cell: idx(x, y), door, started: false, progress: 0, house: -1 });
+  }
 
   // 樹：用格子雜湊決定位置（村子與田以外的空地），每棵樹可砍量 60..99
   const tree = new Int32Array(CELLS).fill(-1);
@@ -161,7 +175,7 @@ export function createWorld(seed: number): World {
 
   const world: World = {
     version: RULES_VERSION, seed, tick: START_TICK, rngWorld, rngAi,
-    h, w, m, kind, area, crop, flood, foot, houses, granary, plaza, residents,
+    h, w, m, kind, area, crop, flood, foot, houses, lots, granary, plaza, residents,
     jobs: [], nextJobId: 1,
     storm: { until: -1, mmPerHour: 0, total: 0, event: -1 },
     areas: AREA_NAMES.map(() => ({ flooding: false, floodEvent: -1, deadThisFlood: 0, lostThisFlood: 0 })),

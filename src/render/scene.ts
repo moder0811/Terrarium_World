@@ -140,7 +140,7 @@ export class Stage {
     this.terrain = new Terrain(map);
     this.village = new Village(map, this.terrain);
     this.forest = new Forest(map, this.terrain);
-    this.workplaces = new Workplaces(this.terrain, this.village.windows);
+    this.workplaces = new Workplaces(this.terrain, this.village.windows, () => this.village.houseModel());
     this.fate = new FateFx(this.terrain, map.plaza);
     this.people = new People(first.residents, map.h, map.plaza);
     this.snow = new Snow((x, z) => this.groundAt(x, z));

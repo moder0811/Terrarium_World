@@ -1,5 +1,6 @@
 import { addEvent, cropYield, hourOf, POND_LEVEL } from './env.ts';
 import { guardHour, invasionPoint, isGuard } from './fate.ts';
+import { activeLot, houseStep } from './city.ts';
 import { atWork, BUILD_WOOD, buildingSites, buildStep, BUILDINGS, eraOf, finishShiftHour } from './era.ts';
 import { findNearest, findPath, octile } from './path.ts';
 import { rndRange } from './rng.ts';
@@ -34,9 +35,10 @@ function removeJob(world: World, job: Job): void {
 }
 
 // 工作種類表（表驅動）：對應的行動、優先分數、最多容許腳下多深的水還願意去做
-const JOB_ACT: Record<Job['kind'], ActId> = { harvest: Act.Harvest, sow: Act.Sow, chop: Act.Chop, fetch: Act.Fetch, dig: Act.Dig, tend: Act.Tend, build: Act.Build };
-const JOB_PRIORITY: Record<Job['kind'], number> = { harvest: 100, dig: 90, fetch: 70, build: 60, sow: 50, chop: 40, tend: 20 };
-const JOB_MAX_WATER: Record<Job['kind'], number> = { harvest: 60, sow: 60, chop: 60, fetch: 60, dig: 100, tend: 40, build: 60 };
+// 蓋民房（house）和蓋工作場所（build）是同一個動作，只是工作單指向的對象不同
+const JOB_ACT: Record<Job['kind'], ActId> = { harvest: Act.Harvest, sow: Act.Sow, chop: Act.Chop, fetch: Act.Fetch, dig: Act.Dig, tend: Act.Tend, build: Act.Build, house: Act.Build };
+const JOB_PRIORITY: Record<Job['kind'], number> = { harvest: 100, dig: 90, fetch: 70, build: 60, house: 55, sow: 50, chop: 40, tend: 20 };
+const JOB_MAX_WATER: Record<Job['kind'], number> = { harvest: 60, sow: 60, chop: 60, fetch: 60, dig: 100, tend: 40, build: 60, house: 60 };
 const MAX_TEND = 200;                      // 同時開放的照顧田工作單上限
 const TEND_DAYS = 1;                       // 照顧一次的效果維持幾天（每天都要照顧，人手越多收成越好）
 const WOOD_TARGET = 200;   // 柴堆低於這個量就派人去砍柴
@@ -55,6 +57,7 @@ function jobValid(world: World, job: Job): boolean {
     case 'dig': return world.kind[job.cell] === Kind.Ground;
     case 'tend': return c >= 0 && c < CROP_RIPE && world.tended[job.cell] <= world.tick;
     case 'build': return !world.buildings[job.house].built;
+    case 'house': return world.lots[job.house].house < 0;
   }
 }
 
@@ -78,7 +81,7 @@ export function postJobs(world: World): void {
   const count = (k: Job['kind']) => world.jobs.reduce((n, j) => n + (j.kind === k ? 1 : 0), 0);
   const woodComing = world.residents.reduce((n, r) => n + (r.loadKind === 1 ? r.load : 0), 0);
   let chops = count('chop');
-  const building = world.buildings.some(b => !b.built && BUILDINGS[b.type].era <= world.era);
+  const building = world.buildings.some(b => !b.built && BUILDINGS[b.type].era <= world.era) || activeLot(world) >= 0;
   const target = WOOD_TARGET + (building ? BUILD_WOOD_TARGET : 0);
   if (world.wood + woodComing + chops * CHOP_YIELD < target && chops < MAX_CHOP) {
     const trees: number[] = [];
@@ -106,6 +109,16 @@ export function postJobs(world: World): void {
       jobAt[c] = world.nextJobId - 1;
     }
   });
+  // 蓋民房：動工中的那塊建地，四周可以站的格子各發一張單（和工作場所同一套做法）
+  const lk = activeLot(world);
+  if (lk >= 0 && world.wood >= BUILD_WOOD) {
+    const lot = world.lots[lk];
+    for (const c of buildingSites(world, { type: -1, cell: lot.cell, door: lot.door, progress: 0, built: false }, i => passable(world, i))) {
+      if (jobAt[c]) continue;
+      world.jobs.push({ id: world.nextJobId++, kind: 'house', cell: c, assignee: -1, house: lk });
+      jobAt[c] = world.nextJobId - 1;
+    }
+  }
 
   // 挖排水溝：低地田開始積水之後，大家記得要挖溝；之後每天都會繼續挖，直到預定線挖完
   if (world.areas[0].floodEvent >= 0) {
@@ -379,7 +392,7 @@ function work(world: World, r: Resident): void {
       break;
     case Act.Build: {
       const job = takeJob(world, r);
-      if (job) buildStep(world, job.house, r);
+      if (job) (job.kind === 'house' ? houseStep : buildStep)(world, job.house, r);
       break;
     }
     case Act.Haul:

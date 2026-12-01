@@ -7,13 +7,15 @@ import {
   Act, CELLS, FP, Kind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
   type Command, type Ending, type Resident, type World,
 } from './types.ts';
-import { cx, cy, idx, passable } from './world.ts';
+import { cx, cy, idx, MAX_POP, PER_HOUSE, passable } from './world.ts';
 
 const GIVEN = ['朗', '穗', '苗', '實', '藤', '芽', '桐', '沙', '霖', '楓', '麻', '豆', '杉', '雀', '栗', '蘆', '果', '陶', '絲', '晴', '秧', '粟', '荷', '葵', '藍', '菱', '蓮', '岫', '汀', '芹', '星', '航', '辰', '曜', '嵐'];
 export const MAX_POLLUTION = 1000;
 export const MAX_TENSION = 1000;
 const INVASION_TICKS = TICKS_PER_DAY;       // 來襲持續一天
 const LAUNCH_ERA = ERAS.length - 1;
+const BOOM_FOOD = 30;   // 存糧 ≥ 人口 × 30 算豐年
+const BOOM_BIRTH = 10;  // 豐年每戶每天的添丁機率（%）
 
 // 結局表：標題與一句話說明（細節由觸發時的數值補上）
 export const ENDINGS: Record<Ending['kind'], string> = {
@@ -70,11 +72,21 @@ export function dailyLife(world: World): void {
   // 生小孩：存糧夠、空氣還可以、氣氛不緊張時，有空位又有適婚大人的人家每天 4% 機率添丁；小孩跟著家族姓
   const alive = aliveCount(world);
   if (world.granary.food >= alive * 10 && world.pollution < 700 && world.tension < 700) {
+    // 第 6 階段：存糧充裕（≥ 人口 × 30）時是豐年，添丁機率由 4% 提高到 BOOM_BIRTH%，人口才會跟著存糧往上長
+    const chance = world.granary.food >= alive * BOOM_FOOD ? BOOM_BIRTH : 4;
     world.houses.forEach((_h, hi) => {
       const fam = world.residents.filter(r => r.alive && r.home === hi);
-      if (fam.length >= 6 || !fam.some(r => r.age >= 18 && r.age <= 45) || rndInt(rng, 100) >= 4) return;
-      const slot = world.residents.find(r => !r.alive);
-      if (!slot) return;
+      if (fam.length >= PER_HOUSE || !fam.some(r => r.age >= 18 && r.age <= 45) || rndInt(rng, 100) >= chance) return;
+      // 優先用掉過世者的位置；沒有空位時接在陣列後面（第 6 階段人口可以超過開局的 204 人，房子數決定上限 402）
+      // [舊代碼備查 2026-12-01] 原本沒有空位就不生：人口永遠卡在開局的 204 人。
+      // const slot = world.residents.find(r => !r.alive);
+      // if (!slot) return;
+      let slot = world.residents.find(r => !r.alive);
+      if (!slot) {
+        if (world.residents.length >= MAX_POP) return;
+        slot = { ...fam[0], id: world.residents.length, path: [] };
+        world.residents.push(slot);
+      }
       const name = fam[0].name[0] + GIVEN[rndInt(rng, GIVEN.length)];
       Object.assign(slot, {
         name, age: 0, home: hi, alive: true, hunger: 100, energy: 800, social: 100, act: Act.Idle, moving: false, path: [], pathIdx: 0,

@@ -77,12 +77,14 @@ export class Village {
   flame: THREE.Mesh;
   plaster: THREE.MeshStandardMaterial;
   thatch: THREE.MeshStandardMaterial;
+  private timber: THREE.MeshStandardMaterial;
+  private roofGeo: THREE.ExtrudeGeometry;
   private era = 0;
 
   constructor(map: StaticMap, terrain: Terrain) {
-    const plaster = this.plaster = new THREE.MeshStandardMaterial({ color: '#d8c9a8', roughness: 0.9 });
+    this.plaster = new THREE.MeshStandardMaterial({ color: '#d8c9a8', roughness: 0.9 });
     const thatch = this.thatch = new THREE.MeshStandardMaterial({ color: '#9b7b3f', roughness: 1, map: thatchTexture() });
-    const timber = new THREE.MeshStandardMaterial({ color: '#5b3e25', roughness: 0.8 });
+    const timber = this.timber = new THREE.MeshStandardMaterial({ color: '#5b3e25', roughness: 0.8 });
     this.windows = new THREE.MeshStandardMaterial({ color: '#2a2418', emissive: new THREE.Color('#ffb24d'), emissiveIntensity: 0 });
 
     // place：把模型放到某格；big = 2×2 建築（cell 是左上角，模型要放在四格的正中央）
@@ -100,20 +102,10 @@ export class Village {
 
     // 屋頂：把三角形斷面往前後擠出（Extrude）成兩面斜屋頂，屋簷比牆寬一點
     const tri = new THREE.Shape([new THREE.Vector2(-0.6, 0), new THREE.Vector2(0.6, 0), new THREE.Vector2(0, 0.52)]);
-    const roofGeo = new THREE.ExtrudeGeometry(tri, { depth: 1.0, bevelEnabled: false });
+    const roofGeo = this.roofGeo = new THREE.ExtrudeGeometry(tri, { depth: 1.0, bevelEnabled: false });
     roofGeo.translate(0, 0, -0.5); roofGeo.rotateY(Math.PI / 2);
-    for (const h of map.houses) {
-      const house = new THREE.Group();
-      const walls = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.62, 0.8), plaster); walls.position.y = 0.31;
-      const roof = new THREE.Mesh(roofGeo, thatch); roof.position.y = 0.62;
-      const door = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.36, 0.04), timber); door.position.set(0, 0.18, 0.41);
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.04), this.windows); win.position.set(0.28, 0.38, 0.41);
-      const win2 = win.clone(); win2.position.x = -0.28;
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.06), timber); post.position.set(0.46, 0.31, 0.38);
-      const post2 = post.clone(); post2.position.x = -0.46;
-      house.add(walls, roof, door, win, win2, post, post2);
-      place(house, h.cell, faceDoor(h.cell, h.door), true);
-    }
+    // [舊代碼備查 2026-12-01] 原本房子模型直接寫在這個迴圈裡；第 6 階段新蓋的房子也要用同一個模型，抽成 houseModel()。
+    for (const h of map.houses) place(this.houseModel(), h.cell, faceDoor(h.cell, h.door), true);
 
     const g = map.granary;
     const granary = new THREE.Group();
@@ -165,6 +157,21 @@ export class Village {
     place(this.woodStack, map.woodpile.cell, 0);
 
     mergeStatic(this.group, new Set<THREE.Object3D>([this.flame, ...this.woodStack.children]));
+  }
+
+  // houseModel：一間民房的模型（牆、斜屋頂、門窗、柱子），原點在 2×2 建地中央、門朝 +Z。
+  // 材質和開局的房子共用，所以換時代時新蓋的房子也會一起換顏色、晚上一起亮燈。
+  houseModel(): THREE.Group {
+    const house = new THREE.Group();
+    const walls = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.62, 0.8), this.plaster); walls.position.y = 0.31;
+    const roof = new THREE.Mesh(this.roofGeo, this.thatch); roof.position.y = 0.62;
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.36, 0.04), this.timber); door.position.set(0, 0.18, 0.41);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.04), this.windows); win.position.set(0.28, 0.38, 0.41);
+    const win2 = win.clone(); win2.position.x = -0.28;
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.06), this.timber); post.position.set(0.46, 0.31, 0.38);
+    const post2 = post.clone(); post2.position.x = -0.46;
+    house.add(walls, roof, door, win, win2, post, post2);
+    return house;
   }
 
   // setEra：換時代時改房子的牆色與屋頂（茅草貼圖只留在石器、農耕時代）。房子是合併過的模型，換材質顏色就全部一起變。
@@ -236,7 +243,7 @@ export class Forest {
 // 230 個小房子零件、樹合併後只剩十來個，CPU 負擔大幅下降。代價是合併後不能再單獨移動某個零件。
 // 做法：先把每個零件的世界矩陣「烤」進頂點座標（applyMatrix4），再用 mergeGeometries 接成一個幾何體。
 // 自學關鍵字：draw call batching、static batching、BufferGeometryUtils.mergeGeometries。
-function mergeStatic(group: THREE.Group, keep: Set<THREE.Object3D>): void {
+export function mergeStatic(group: THREE.Group, keep: Set<THREE.Object3D>): void {
   group.updateMatrixWorld(true);
   const inv = group.matrixWorld.clone().invert();
   const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();

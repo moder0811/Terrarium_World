@@ -1,3 +1,4 @@
+import { HOUSE_COST } from './city.ts';
 import { countFields, hourOf, timeLabel } from './env.ts';
 import { BUILDINGS, ERAS, profession, yearOf } from './era.ts';
 import { aliveCount, ENDINGS } from './fate.ts';
@@ -48,6 +49,8 @@ export interface Snapshot {
   statues: string[];      // 立了雕像的發明人名字
   births: number; deaths: number;
   buildings: { type: number; name: string; era: number; cell: number; door: number; progress: number; cost: number; built: boolean }[];
+  lots: { cell: number; door: number; started: boolean; progress: number; cost: number; built: boolean }[]; // 民房建地（第 6 階段）
+  houses: number;         // 已蓋好的民房數
 }
 
 // makeSnapshot：從世界取出畫面要的資料；sinceEvent 之後的事件才放進 newEvents。
@@ -84,5 +87,7 @@ export function makeSnapshot(world: World, sinceEvent: number): Snapshot {
     statues: world.inventors.map(id => world.residents[id].name),
     births: world.stats.births, deaths: world.stats.deaths,
     buildings: world.buildings.map(b => ({ ...b, name: BUILDINGS[b.type].name, era: BUILDINGS[b.type].era, cost: BUILDINGS[b.type].cost })),
+    lots: world.lots.map(l => ({ cell: l.cell, door: l.door, started: l.started, progress: l.progress, cost: HOUSE_COST, built: l.house >= 0 })),
+    houses: world.houses.length,
   };
 }

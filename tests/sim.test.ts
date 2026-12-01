@@ -4,7 +4,9 @@ import { cellOf } from '../src/sim/residents.ts';
 import { queueCommand, runTicks, step } from '../src/sim/step.ts';
 import { killResident } from '../src/sim/fate.ts';
 import { Act, Kind, TICKS_PER_DAY, TICKS_PER_HOUR, type Command, type World } from '../src/sim/types.ts';
-import { createWorld } from '../src/sim/world.ts';
+import { HOUSE_COST, houseStep } from '../src/sim/city.ts';
+import { aliveCount } from '../src/sim/fate.ts';
+import { createWorld, HOUSE_COUNT, MAX_HOUSES, MAX_POP, PER_HOUSE } from '../src/sim/world.ts';
 
 const STORM: Command = { tick: TICKS_PER_DAY + 48, type: 'storm', mmPerHour: 14, hours: 16 };
 const SHAKE: Command = { tick: TICKS_PER_DAY + 70, type: 'shake' };
@@ -289,5 +291,73 @@ describe('第 5 階段：生老病死、介入、事件卡、結局', () => {
     for (const c of live.cmdLog) queueCommand(replay, { ...c });
     runTicks(replay, TICKS_PER_DAY * 3);
     expect(hashWorld(replay)).toBe(hashWorld(live));
+  });
+});
+
+describe('第 6 階段：人口上限 402 與城市擴建', () => {
+  // richWorld：存糧充足的世界（初始存糧一起改，穀倉帳才平衡）
+  const richWorld = (seed: number, food = 20000) => { const w = createWorld(seed); w.granary.food = food; w.initialFood = food; return w; };
+
+  it('開局 34 間房 204 人；另外預留 33 塊建地，開局就不能走、不長樹，上限 402 人', () => {
+    const w = createWorld(61);
+    expect(w.houses.length).toBe(HOUSE_COUNT);
+    expect(w.residents.length).toBe(HOUSE_COUNT * PER_HOUSE);
+    expect(w.lots.length).toBe(MAX_HOUSES - HOUSE_COUNT);
+    expect(MAX_POP).toBe(402);
+    for (const l of w.lots) {
+      expect(l.started).toBe(false);
+      for (let k = 0; k < 4; k++) expect(w.kind[l.cell + (k & 1) + (k >> 1) * 96]).toBe(Kind.Building);
+      expect(w.kind[l.door] === Kind.Building || w.kind[l.door] === Kind.Wall).toBe(false);
+    }
+  });
+
+  it('床位不夠、存糧夠時動工蓋房；蓋好後有年輕人分家搬進去；柴火帳平衡、沒有人站在建築裡', () => {
+    const w = richWorld(62);
+    let sawJob = false;
+    for (let t = 0; t < TICKS_PER_DAY * 3; t++) {
+      step(w);
+      if (w.jobs.some(j => j.kind === 'house')) sawJob = true;
+      const hauling = w.residents.reduce((s, r) => s + (r.loadKind === 1 ? r.load : 0), 0);
+      expect(w.initialWood + w.stats.woodCut).toBe(w.wood + w.stats.woodUsed + hauling);
+      for (const r of w.residents) if (r.alive) expect(w.kind[cellOf(r)] === Kind.Building || w.kind[cellOf(r)] === Kind.Wall).toBe(false);
+    }
+    expect(sawJob).toBe(true);
+    expect(w.houses.length).toBeGreaterThan(HOUSE_COUNT);
+    const first = w.lots[0];
+    expect(first.house).toBe(HOUSE_COUNT);
+    expect(first.progress).toBe(HOUSE_COST);
+    const movers = w.residents.filter(r => r.alive && r.home === HOUSE_COUNT);
+    expect(movers.length).toBeGreaterThan(0);
+    expect(movers.every(r => r.age >= 18 && r.age <= 40)).toBe(true);
+    expect(w.events.some(e => e.kind === 'house-built')).toBe(true);
+  });
+
+  it('存糧少時不蓋房（存糧 < 人口 × 15）', () => {
+    const w = createWorld(63);
+    runTicks(w, TICKS_PER_DAY * 2);
+    expect(w.lots.every(l => !l.started)).toBe(true);
+    expect(w.houses.length).toBe(HOUSE_COUNT);
+  });
+
+  it('房子蓋滿 67 間、存糧充足時，人口突破 204，但不會超過 402', () => {
+    const w = richWorld(64, 1_000_000);
+    w.wood = 100000; w.initialWood = 100000;
+    // 直接把 33 塊建地蓋好（略過施工過程，只測人口上限）
+    w.lots.forEach((l, k) => { l.started = true; for (let n = 0; n < HOUSE_COST; n++) houseStep(w, k, w.residents[0]); });
+    expect(w.houses.length).toBe(MAX_HOUSES);
+    runTicks(w, TICKS_PER_DAY * 30);
+    const alive = aliveCount(w);
+    expect(alive).toBeGreaterThan(HOUSE_COUNT * PER_HOUSE);
+    expect(alive).toBeLessThanOrEqual(MAX_POP);
+    expect(w.residents.length).toBeLessThanOrEqual(MAX_POP);
+    for (let hi = 0; hi < w.houses.length; hi++) expect(w.residents.filter(r => r.alive && r.home === hi).length).toBeLessThanOrEqual(PER_HOUSE);
+  });
+
+  it('蓋房與人口成長同樣具確定性：施工中存讀檔後繼續跑，結果和一路跑到底相同', () => {
+    const a = richWorld(65); runTicks(a, TICKS_PER_DAY * 3);
+    const b = richWorld(65); runTicks(b, TICKS_PER_HOUR * 9);
+    expect(b.lots[0].started).toBe(true);
+    const c = deserialize(serialize(b)); runTicks(c, TICKS_PER_DAY * 3 - TICKS_PER_HOUR * 9);
+    expect(hashWorld(c)).toBe(hashWorld(a));
   });
 });

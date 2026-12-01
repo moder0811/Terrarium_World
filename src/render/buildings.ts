@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Snapshot } from '../sim/snapshot.ts';
 import { CELL_SIZE, GRID } from '../sim/types.ts';
+import { mergeStatic } from './props.ts';
 import { cellX, cellZ, type Terrain } from './terrain.ts';
 
 // 各時代房子的外觀（牆色、屋頂色）：茅草 → 瓦片 → 紅磚 → 白牆灰頂。只換材質顏色，合併好的房子模型不必重建。
@@ -13,6 +14,8 @@ export const HOUSE_STYLE: [string, string][] = [
 export class Workplaces {
   group = new THREE.Group();
   private slots: { group: THREE.Group; key: string }[] = [];
+  private lotSlots: { group: THREE.Group; key: string }[] = []; // 第 6 階段的民房建地，做法和工作場所一樣
+  private makeHouse: () => THREE.Group;
   private smoke: THREE.Mesh[] = [];
   windows: THREE.MeshStandardMaterial;
   private terrain: Terrain;
@@ -28,8 +31,9 @@ export class Workplaces {
     red: new THREE.MeshStandardMaterial({ color: '#c0392b', roughness: 0.6 }),
   };
 
-  constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial) {
-    this.terrain = terrain; this.windows = windows;
+  // makeHouse：產生一間民房模型（由 Village 提供，和開局的房子共用材質）
+  constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial, makeHouse: () => THREE.Group) {
+    this.terrain = terrain; this.windows = windows; this.makeHouse = makeHouse;
   }
 
   // update：依快照更新每棟建築；key 沒變就不動（施工進度每 10% 才重建一次）。
@@ -52,8 +56,30 @@ export class Workplaces {
       g.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       slot.group.add(g);
     });
+    this.updateLots(s);
     this.smoke = [];
     this.group.traverse(o => { if (o.userData.smoke) this.smoke.push(o as THREE.Mesh); });
+  }
+
+  // updateLots：民房建地。還沒動工不畫（看起來是空地）；施工中畫鷹架與長高的牆；蓋好換成民房模型。
+  // 蓋好的房子把零件依材質合併（mergeStatic），33 間新房也只多出約百次繪製呼叫。
+  private updateLots(s: Snapshot): void {
+    s.lots.forEach((l, k) => {
+      const key = !l.started ? 'none' : l.built ? 'built' : 'site' + Math.floor((l.progress / Math.max(1, l.cost)) * 10);
+      let slot = this.lotSlots[k];
+      if (!slot) { slot = this.lotSlots[k] = { group: new THREE.Group(), key: '' }; this.group.add(slot.group); }
+      if (slot.key === key) return;
+      slot.key = key;
+      slot.group.clear();
+      if (!l.started) return;
+      const g = l.built ? this.makeHouse() : this.site(l.progress / Math.max(1, l.cost));
+      const x = l.cell % GRID, y = (l.cell / GRID) | 0;
+      g.position.set(cellX(x) + CELL_SIZE / 2, this.terrain.groundY(l.cell), cellZ(y) + CELL_SIZE / 2);
+      g.rotation.y = Math.atan2((l.door % GRID) - x, ((l.door / GRID) | 0) - y); // 和開局房子的朝向算法相同（Village 的 faceDoor）
+      g.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      slot.group.add(g);
+      if (l.built) mergeStatic(slot.group, new Set());
+    });
   }
 
   // animate：工廠煙囪的煙往上飄、變大、變淡，循環播放。
