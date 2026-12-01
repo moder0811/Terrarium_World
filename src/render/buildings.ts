@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Snapshot } from '../sim/snapshot.ts';
 import { CELL_SIZE, GRID } from '../sim/types.ts';
+import type { ModelLibrary } from './models.ts';
 import { cellX, cellZ, type Terrain } from './terrain.ts';
 
 // 各時代房子的外觀（牆色、屋頂色）：茅草 → 瓦片 → 紅磚 → 白牆灰頂。只換材質顏色，合併好的房子模型不必重建。
@@ -30,9 +31,14 @@ export class Workplaces {
 
   // [舊代碼備查 2026-12-01] 6-1 段曾多收一個 makeHouse 參數畫新房；6-2 段起民房全部交給 render/houses.ts。
   // constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial, makeHouse: () => THREE.Group) { ... this.makeHouse = makeHouse; }
-  constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial) {
-    this.terrain = terrain; this.windows = windows;
+  private lib: ModelLibrary;
+  // lib：glTF 模型庫（第 6-4 段），有 workplace.編號 的模型就用它
+  constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial, lib: ModelLibrary) {
+    this.terrain = terrain; this.windows = windows; this.lib = lib;
   }
+
+  // invalidate：模型庫有新模型時，讓每棟建築下一次更新都重建。
+  invalidate(): void { this.slots.forEach(s => (s.key = '')); }
 
   // update：依快照更新每棟建築；key 沒變就不動（施工進度每 10% 才重建一次）。
   update(s: Snapshot): void {
@@ -45,7 +51,8 @@ export class Workplaces {
       slot.key = key;
       slot.group.clear();
       if (!started) return;
-      const g = b.built ? this.model(b.type) : this.site(b.progress / Math.max(1, b.cost));
+      const ext = b.built ? this.lib.get(`workplace.${b.type}`) : null;
+      const g = ext ? new THREE.Group().add(ext) : b.built ? this.model(b.type) : this.site(b.progress / Math.max(1, b.cost));
       const x = b.cell % GRID, y = (b.cell / GRID) | 0;
       g.position.set(cellX(x) + CELL_SIZE / 2, this.terrain.groundY(b.cell), cellZ(y) + CELL_SIZE / 2);
       const dx = (b.door % GRID) - x, dz = ((b.door / GRID) | 0) - y;

@@ -1,10 +1,12 @@
 // 極寒 → 戰火自毀 的因果檢查（第 6-2 段驗證用）：照 endings.ts 的「工業時代起極寒」策略跑局，
 // 記下極寒開始時的人口與存糧、第一次缺糧、緊張度各來源（饑荒、死者、汙染）的累計，看緊張度是不是在缺糧之後才衝到上限。
-// 執行：node scripts/coldwar.ts <src 資料夾> <起始種子> <結束種子>
+// 執行：node scripts/coldwar.ts <src 資料夾> <起始種子> <結束種子> [help]
+// help：模擬玩家積極介入：極寒之後，存糧低於人口 × 10 時每天投一次糧（介面的 500 份糧食、200 份柴），每 6 天點一次靈感火花。
 // src 資料夾可以指向別的版本（例如第 5 階段的原始碼），同一套策略並排比較。
 const argv: string[] = (globalThis as { process?: { argv: string[] } }).process?.argv ?? [];
 const root = argv[2] ?? new URL('../src', import.meta.url).pathname;
 const from = Number(argv[3] ?? 2), to = Number(argv[4] ?? 300);
+const help = argv[5] === 'help';
 const url = (p: string) => new URL(`file:///${root.replace(/\\/g, '/').replace(/^\/+/, '')}/${p}`).href;
 const { createWorld } = await import(url('sim/world.ts'));
 const { queueCommand, step } = await import(url('sim/step.ts'));
@@ -23,6 +25,10 @@ for (let seed = from; seed <= to; seed++) {
       if (coldDay < 0 && w.era >= 2 && day % 24 === rnd(24)) {
         queueCommand(w, { type: 'temp', value: -10, tick: w.tick });
         coldDay = day; coldPop = aliveCount(w); coldFood = w.granary.food; deaths0 = w.stats.deaths;
+      }
+      if (help && coldDay >= 0) {
+        if (w.granary.food < aliveCount(w) * 10) queueCommand(w, { type: 'drop', food: 500, wood: 200, tick: w.tick });
+        if ((day - coldDay) % 6 === 5) queueCommand(w, { type: 'spark', tick: w.tick });
       }
     }
     // 每天 6 點的結算之前先記下當天的條件，和 dailyLife 的緊張度公式對應

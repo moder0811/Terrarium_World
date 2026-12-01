@@ -10,7 +10,7 @@ export type ToWorker =
   | { type: 'speed'; ticksPerSec: number }
   | { type: 'storm'; mmPerHour: number; hours: number }
   | { type: 'shake' }
-  | { type: 'save' }
+  | { type: 'save'; auto?: boolean }          // auto：自動存檔（第 6-4 段），存到另一個存檔位、不跳提示
   | { type: 'load'; data: string }
   | { type: 'verify' }
   | { type: 'cmd'; cmd: CmdNoTick };          // 第 5 階段的介入與事件卡
@@ -19,6 +19,6 @@ export type ToWorker =
 export type ToMain =
   | { type: 'snapshot'; snap: Snapshot; stepMs: number; ticksPerSec: number }
   | { type: 'reset'; seed: number; events: ChronicleEvent[] }
-  | { type: 'saved'; data: string; time: number }
+  | { type: 'saved'; data: string; time: number; auto?: boolean }
   | { type: 'verified'; ok: boolean; live: string; replay: string; ticks: number; ms: number }
   | { type: 'error'; text: string };

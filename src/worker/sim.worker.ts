@@ -52,7 +52,7 @@ ctx.onmessage = (e) => {
       queueCommand(world, { ...msg.cmd, tick: world.tick } as Command);
       if (ticksPerSec === 0) { step(world); send(); }
       break;
-    case 'save': ctx.postMessage({ type: 'saved', data: serialize(world), time: world.tick }); break;
+    case 'save': ctx.postMessage({ type: 'saved', data: serialize(world), time: world.tick, auto: msg.auto }); break;
     case 'load':
       try { reset(deserialize(msg.data)); }
       catch (err) { ctx.postMessage({ type: 'error', text: (err as Error).message }); }

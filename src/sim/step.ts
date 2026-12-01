@@ -42,7 +42,7 @@ export function step(world: World): void {
 
   const tod = world.tick % TICKS_PER_DAY;
   if (tod === 0) for (let i = 0; i < CELLS; i++) world.foot[i] = (world.foot[i] * 15) >> 4; // 小路沒人走會慢慢長回草
-  if (tod === 6 * TICKS_PER_HOUR) { dailyReport(world); dailyUpkeep(world); dailyLife(world); dailyCity(world); } // 每天早上 6 點（dailyCity：空房找人搬進去）
+  if (tod === 6 * TICKS_PER_HOUR) { dailyReport(world); spoilFood(world); dailyUpkeep(world); dailyLife(world); dailyCity(world); } // 每天早上 6 點（dailyCity：空房找人搬進去）
   world.tick++;
 }
 
@@ -63,6 +63,22 @@ function dailyUpkeep(world: World): void {
   let dry = 0;
   for (const h of world.houses) { h.water = era.piped ? 40 : Math.max(0, h.water - 18); if (h.water === 0) dry++; }
   if (dry > 0) addEvent(world, 'water-out', `${dry} 戶人家的水缸見底了，晚上睡不好。`);
+}
+
+// 穀倉損耗（第 6-4 段）：存糧超過「人口 × SPOIL_FREE」的部分，每天壞掉 SPOIL_PCT[時代]%（現代以後有冷藏，壞得慢）。
+// 為什麼：原本存糧只進不出，後期堆到 5 萬份以上，任何災害都撐得過去，玩家投下的糧食也顯得沒意義。
+// 有損耗之後，存糧會停在「每天的盈餘 ÷ 損耗率」附近（約每人 30–40 份），後期遇到極寒或暴雨才會真的吃緊。
+// 存糧在門檻以下完全不壞，所以開局與鬧饑荒時不受影響。自學關鍵字：equilibrium、stock and flow。
+const SPOIL_FREE = 20;
+const SPOIL_PCT = [3, 3, 3, 2, 2];
+function spoilFood(world: World): void {
+  const alive = world.residents.reduce((n, r) => n + (r.alive ? 1 : 0), 0);
+  const extra = world.granary.food - alive * SPOIL_FREE;
+  if (extra <= 0) return;
+  const lost = ((extra * SPOIL_PCT[world.era]) / 100) | 0;
+  if (lost <= 0) return;
+  if (world.stats.spoiled === 0) addEvent(world, 'spoil', `穀倉堆得太滿，放久的糧食開始發霉，今天壞掉 ${lost} 份。存糧超過每人 ${SPOIL_FREE} 份的部分每天會壞掉一些。`);
+  world.granary.food -= lost; world.stats.spoiled += lost;
 }
 
 // dailyReport：每天早上 6 點記一筆穀倉結算；入不敷出且最近有作物損失時，把原因指回那筆損失。

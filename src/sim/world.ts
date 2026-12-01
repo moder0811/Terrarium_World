@@ -190,12 +190,12 @@ export function createWorld(seed: number): World {
     jobs: [], nextJobId: 1,
     storm: { until: -1, mmPerHour: 0, total: 0, event: -1 },
     areas: AREA_NAMES.map(() => ({ flooding: false, floodEvent: -1, deadThisFlood: 0, lostThisFlood: 0 })),
-    stats: { harvested: 0, delivered: 0, eaten: 0, lost: AREA_NAMES.map(() => 0), dayDelivered: 0, dayEaten: 0, woodCut: 0, woodUsed: 0, waterFetched: 0, ditches: 0, techTotal: 0, deaths: 0, births: 0, foodDropped: 0, woodDropped: 0, paved: 0 },
+    stats: { harvested: 0, delivered: 0, eaten: 0, lost: AREA_NAMES.map(() => 0), dayDelivered: 0, dayEaten: 0, woodCut: 0, woodUsed: 0, waterFetched: 0, ditches: 0, techTotal: 0, deaths: 0, births: 0, foodDropped: 0, woodDropped: 0, paved: 0, spoiled: 0 },
     events: [], nextEventId: 1, lastStormEvent: -1, lastLossEvent: -1, fleeLogged: -1,
     pending: [], cmdLog: [], initialFood: granary.food,
     wood: 120, initialWood: 120, tree, tended: new Int32Array(CELLS), well, woodpile, ditchPlan, woodOut: false,
     era: 0, tech: 0, eraTicks: [START_TICK], eraEvent: -1, inventors: [], buildings,
-    pollution: 0, temp: 0, tension: 0, invasion: null, ending: null, deathsToday: [], lastFamineEvent: -1, smogEvent: -1,
+    pollution: 0, temp: 0, tension: 0, invasion: null, ending: null, deathsToday: [], lastFamineEvent: -1, smogEvent: -1, greenhouseEvent: -1,
   };
   assignStaff(world);
   return world;

@@ -6,6 +6,7 @@ import { killResident } from '../src/sim/fate.ts';
 import { Act, Kind, TICKS_PER_DAY, TICKS_PER_HOUR, type Command, type World } from '../src/sim/types.ts';
 import { HOUSE_COST, houseStep, PUBLICS, RENOVATE_COST, renovateStep } from '../src/sim/city.ts';
 import { HOUSE_VARIANTS } from '../src/sim/era.ts';
+import { hourlyEnvironment } from '../src/sim/env.ts';
 import { aliveCount } from '../src/sim/fate.ts';
 import { createWorld, HOUSE_COUNT, MAX_HOUSES, MAX_POP, PER_HOUSE } from '../src/sim/world.ts';
 
@@ -441,5 +442,50 @@ describe('第 6-2 段：換時代改建、公共建築、道路鋪面', () => {
     expect(b.houses.some(h => h.renov >= 0)).toBe(true);
     const c = deserialize(serialize(b)); runTicks(c, TICKS_PER_DAY * 2 - TICKS_PER_HOUR * 10);
     expect(hashWorld(c)).toBe(hashWorld(a));
+  });
+});
+
+describe('第 6-4 段：季節、溫室、穀倉損耗', () => {
+  // growthAt：在指定的日子正午，讓一塊含水適中、沒人照顧的田長一小時，回傳長了多少
+  const growthAt = (day: number, temp = 0, era = 0) => {
+    const w = createWorld(81);
+    const cell = w.kind.findIndex(k => k === Kind.Field);
+    w.tick = day * TICKS_PER_DAY + 12 * TICKS_PER_HOUR; w.temp = temp; w.era = era;
+    w.crop[cell] = 100; w.m[cell] = 50; w.w[cell] = 0; w.tended[cell] = 0;
+    hourlyEnvironment(w);
+    return { g: w.crop[cell] - 100, w };
+  };
+
+  it('夏天作物長得比春天快，冬天比較慢', () => {
+    expect(growthAt(2).g).toBe(8);   // 春
+    expect(growthAt(8).g).toBe(9);   // 夏 +1
+    expect(growthAt(20).g).toBe(6);  // 冬 −2
+  });
+
+  it('極寒時，工業時代起有溫室，寒害依時代減輕；第一次搭溫室記進年表', () => {
+    expect(growthAt(2, -10, 0).g).toBe(1);   // 石器：寒害全吃，8 − 7
+    expect(growthAt(2, -10, 2).g).toBe(3);   // 工業：7 × 0.7 ≈ 5
+    expect(growthAt(2, -10, 4).g).toBe(5);   // 太空：7 × 0.4 ≈ 3
+    expect(growthAt(2, 10, 4).g).toBe(1);    // 熱浪不受溫室影響
+    const { w } = growthAt(2, -10, 2);
+    expect(w.events.filter(e => e.kind === 'greenhouse').length).toBe(1);
+  });
+
+  it('存糧超過每人 20 份的部分每天會壞掉一些，物流帳每個 tick 都平衡', () => {
+    const w = createWorld(82);
+    w.granary.food = 30000; w.initialFood = 30000;
+    for (let t = 0; t < TICKS_PER_DAY * 3; t++) {
+      step(w);
+      expect(w.granary.food).toBe(w.initialFood + w.stats.foodDropped + w.stats.delivered - w.stats.eaten - w.stats.spoiled);
+    }
+    expect(w.stats.spoiled).toBeGreaterThan(0);
+    expect(w.events.filter(e => e.kind === 'spoil').length).toBe(1);
+  });
+
+  it('存糧在每人 20 份以下完全不壞', () => {
+    const w = createWorld(83);
+    runTicks(w, TICKS_PER_DAY * 3);
+    expect(w.granary.food).toBeLessThan(aliveCount(w) * 20);
+    expect(w.stats.spoiled).toBe(0);
   });
 });

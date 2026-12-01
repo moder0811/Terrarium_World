@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Snapshot } from '../sim/snapshot.ts';
 import { CELL_SIZE, GRID } from '../sim/types.ts';
+import type { ModelLibrary } from './models.ts';
 import { mergeStatic } from './props.ts';
 import { cellX, cellZ, type Terrain } from './terrain.ts';
 
@@ -95,9 +96,15 @@ export class Houses {
   private key = '';
   private lastBuild = 0;
 
-  constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial) {
-    this.terrain = terrain; this.mats = makeMats(windows);
+  private lib: ModelLibrary;
+
+  // lib：glTF 模型庫（第 6-4 段）。有對應的模型就用，沒有就用這裡的程式生成模型。
+  constructor(terrain: Terrain, windows: THREE.MeshStandardMaterial, lib: ModelLibrary) {
+    this.terrain = terrain; this.mats = makeMats(windows); this.lib = lib;
   }
+
+  // invalidate：模型庫有新模型載入時呼叫，下一幀整村重建。
+  invalidate(): void { this.key = ''; this.lastBuild = 0; }
 
   // update：依快照算出整個村子的狀態字串；和上次不同才重建（高速時最多每 0.3 秒一次）。
   // 狀態字串只取「看得出差別」的資訊：樣式、改建進度每 1/8、建地與公共建築的進度每 1/10。
@@ -106,6 +113,7 @@ export class Houses {
       + '|' + s.lots.map(l => (!l.started || l.built ? '' : Math.floor((l.progress / Math.max(1, l.cost)) * 10))).join(',')
       + '|' + s.publics.map(p => (!p.started ? '' : p.built ? 'b' : Math.floor(p.progress * 10))).join(',');
     if (key === this.key || (this.key !== '' && now - this.lastBuild < 300)) return;
+    // （invalidate 把 key 清空，所以模型載入後不受 0.3 秒限制，立刻重建）
     this.key = key; this.lastBuild = now;
     this.rebuild(s);
   }
@@ -117,17 +125,24 @@ export class Houses {
     const m = this.mats;
     for (const h of s.houses) {
       let g: THREE.Group;
-      if (h.renov < 0) g = HOUSE_MODELS[h.style][h.variant](m);
+      if (h.renov < 0) g = this.house(h.style, h.variant);
       else if (h.renov < 0.25) { // 拆除中：舊房子一路變矮，旁邊堆起瓦礫
-        g = HOUSE_MODELS[Math.max(0, h.style)][h.variant](m);
+        g = this.house(h.style, h.variant);
         g.scale.y = 1 - (h.renov / 0.25) * 0.75;
         const rubble = new THREE.Group(); rubble.add(this.rubble(h.renov / 0.25)); g = new THREE.Group().add(g, rubble);
       } else g = this.site((h.renov - 0.25) / 0.75);
       this.place(g, h.cell, h.door);
     }
     for (const l of s.lots) if (l.started && !l.built) this.place(this.site(l.progress / Math.max(1, l.cost)), l.cell, l.door);
-    for (const p of s.publics) if (p.started) this.place(p.built ? PUBLIC_MODELS[p.type](m) : this.site(p.progress), p.cell, p.door);
+    for (const p of s.publics) if (p.started) this.place(p.built ? (this.lib.get(`public.${p.type}`) ?? PUBLIC_MODELS[p.type](m)) as THREE.Group : this.site(p.progress), p.cell, p.door);
     mergeStatic(this.group, new Set());
+  }
+
+  // house：某時代某一種民房；模型庫有 Blender 模型就用它，否則用程式生成的。
+  private house(style: number, variant: number): THREE.Group {
+    const ext = this.lib.get(`house.${style}.${variant}`);
+    if (ext) return new THREE.Group().add(ext);
+    return HOUSE_MODELS[style][variant](this.mats);
   }
 
   // place：放到 2×2 地基中央，轉向門口（和第 5 階段房子的朝向算法相同）。

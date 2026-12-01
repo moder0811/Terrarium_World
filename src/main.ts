@@ -11,6 +11,7 @@ import type { CmdNoTick, ToMain, ToWorker } from './worker/protocol.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const SAVE_KEY = 'glass-globe-save-v1';
+const AUTO_KEY = 'glass-globe-autosave-v1'; // 自動存檔位（第 6-4 段），和手動存檔分開，不會蓋掉玩家自己存的進度
 // 1× = 每秒 1.2 tick（1 tick = 遊戲內 2 分鐘，一天 720 tick，約 10 分鐘）
 const BASE_TPS = 1.2;
 const SPEEDS: [string, number][] = [['暫停', 0], ['1×', 1], ['8×', 8], ['64×', 64], ['512×', 512], ['2048×', 2048]].map(([l, m]) => [l as string, (m as number) * BASE_TPS]);
@@ -54,6 +55,7 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
   const msg = e.data;
   switch (msg.type) {
     case 'reset':
+      resumingAuto = false; // 讀檔成功（Worker 重設世界）
       events.clear(); $('log').innerHTML = ''; dailyFood.length = 0; lastDay = -1;
       msg.events.forEach(addEvent);
       if (msg.seed !== seed) { seed = msg.seed; map = staticMapFor(seed); prev = cur = null; }
@@ -77,6 +79,11 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
       break;
     }
     case 'saved':
+      if (msg.auto) { // 自動存檔：安靜地存，只更新系統面板的一行說明；失敗也不打擾玩家
+        try { localStorage.setItem(AUTO_KEY, msg.data); $('autoInfo').textContent = `自動存檔：${timeLabel(msg.time)}（每 60 秒、切換分頁時各存一次）`; }
+        catch { $('autoInfo').textContent = '自動存檔失敗：瀏覽器不允許寫入本機儲存空間'; }
+        break;
+      }
       try { localStorage.setItem(SAVE_KEY, msg.data); toast(`已存檔（${timeLabel(msg.time)}）`); }
       catch { toast('存檔失敗：瀏覽器不允許寫入本機儲存空間', true); }
       break;
@@ -85,7 +92,11 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
         ? `重播驗證通過：從頭重跑 ${msg.ticks} 個 tick，雜湊 ${msg.live} 完全相同（${msg.ms.toFixed(0)} ms）`
         : `重播結果不同：目前 ${msg.live}，重播 ${msg.replay}`, !msg.ok);
       break;
-    case 'error': toast(msg.text, true); break;
+    case 'error':
+      toast(msg.text, true);
+      // 讀自動存檔失敗（多半是規則版本更新了）：這份自動存檔已經不能用，刪掉免得每次開啟都提示
+      if (resumingAuto) { resumingAuto = false; try { localStorage.removeItem(AUTO_KEY); } catch { /* 略過 */ } }
+      break;
   }
 };
 
@@ -293,6 +304,33 @@ $('btnLoad').addEventListener('click', () => {
   send({ type: 'load', data }); toast('已讀檔');
 });
 $('btnVerify').addEventListener('click', () => { toast('重播中…'); send({ type: 'verify' }); });
+
+// ===== 自動存檔（第 6-4 段）=====
+// 每 60 秒存一次；切到別的分頁或關閉頁面前再存一次（瀏覽器不保證關閉前一定來得及，所以平常的定時存檔才是主力）。
+// 時間沒有前進（暫停中）就不重存，避免一直寫入同樣的內容。
+let autoTick = -1;
+function autoSave(): void {
+  if (!cur || cur.tick === autoTick) return;
+  autoTick = cur.tick;
+  send({ type: 'save', auto: true });
+}
+window.setInterval(autoSave, 60_000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') autoSave(); });
+// 開啟時有自動存檔，就在系統面板顯示「繼續上次」；點了才讀，不自動蓋掉新開的一局。
+// 規則版本不同的舊自動存檔讀不進來（Worker 會回報錯誤），這時就刪掉它。
+let autoData: string | null = null, resumingAuto = false;
+try { autoData = localStorage.getItem(AUTO_KEY); } catch { /* 無法讀取本機儲存空間 */ }
+if (autoData) {
+  $('btnResume').hidden = false;
+  // 等整個模組載入完再提示：toast() 用到的計時器變數宣告在檔案後面，太早呼叫會碰到「宣告前不能存取」（TDZ）錯誤，整個程式停住
+  window.setTimeout(() => toast('有上次的自動存檔，可以在「系統」選單點「繼續上次」'), 0);
+}
+$('btnResume').addEventListener('click', () => {
+  if (!autoData) return;
+  resumingAuto = true;
+  send({ type: 'load', data: autoData }); toast('已讀取自動存檔');
+  $('btnResume').hidden = true;
+});
 const QUALITY_ORDER: Quality[] = ['low', 'high', 'ultra'];
 const QUALITY_LABEL: Record<Quality, string> = { low: '低', high: '高', ultra: '極高' };
 // 開場依顯示卡自動選畫質；按鈕依 低 → 高 → 極高 循環

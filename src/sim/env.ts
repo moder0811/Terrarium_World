@@ -1,5 +1,5 @@
 import {
-  AREA_NAMES, CELLS, CROP_DEAD, CROP_EMPTY, CROP_RIPE, DAYS_PER_SEASON, GRID, Kind,
+  AREA_NAMES, CELLS, CROP_DEAD, CROP_EMPTY, CROP_RIPE, DAYS_PER_SEASON, DAYS_PER_YEAR, GRID, Kind,
   MINUTES_PER_TICK, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, type World,
 } from './types.ts';
 import { ERAS } from './era.ts';
@@ -74,13 +74,31 @@ export function flowWater(world: World): void {
   // 改成四個方向展開寫，少了陣列存取與邊界判斷的分支，結果完全相同（同樣是高差的 1/5、同樣的等比例縮小）。
 }
 
+// 季節表（第 6-4 段）：[日出, 日落, 生長加減]。日照時數和畫面的太陽（render/sky.ts）大致一致；冬天作物每小時少長 2，夏天多長 1。
+// 這是後期壓力的來源之一：冬天產量低，人口多的時候存糧會先被吃掉一截，春天才回升。
+export const SEASON: [number, number, number][] = [[6, 18, 0], [5, 19, 1], [6, 18, 0], [7, 17, -2]];
+export const seasonOf = (tick: number) => (((tick / TICKS_PER_DAY) | 0) % DAYS_PER_YEAR / DAYS_PER_SEASON) | 0;
+// 溫室（第 6-4 段）：低溫寒害的保留比例（十分之幾），依時代：石器、農耕全吃；工業用鍋爐廢熱搭溫室減半；現代 4 成；太空水耕 3 成。
+// 只減輕寒害，熱浪與汙染不受影響。
+export const COLD_SHIELD = [10, 10, 7, 5, 4];
+
 // hourlyEnvironment：每整點執行一次：下雨、滲入土壤、蒸發、池塘滲漏、作物生長與泡水損害。
 export function hourlyEnvironment(world: World): void {
   const { w, m, kind, crop, flood, area } = world;
   const hour = hourOf(world.tick);
   const raining = world.tick < world.storm.until;
-  const sunny = hour >= 6 && hour < 18;
-  const penalty = Math.max(0, Math.abs(world.temp) - 3) + ((world.pollution / 200) | 0);
+  // [舊代碼備查 2026-12-01] 第 5 階段一年四季都是 6–18 點有日照、寒害沒有減免：
+  // const sunny = hour >= 6 && hour < 18;
+  // const penalty = Math.max(0, Math.abs(world.temp) - 3) + ((world.pollution / 200) | 0);
+  // 第 6-4 段：季節（日照長短、冬天長得慢）與溫室（工業時代起減輕寒害），見 SEASON 與 COLD_SHIELD。
+  const season = seasonOf(world.tick);
+  const [riseH, setH, seasonG] = SEASON[season];
+  const sunny = hour >= riseH && hour < setH;
+  const off = Math.max(0, Math.abs(world.temp) - 3);
+  const shield = world.temp < 0 ? COLD_SHIELD[world.era] : 10;
+  const penalty = ((off * shield + 5) / 10 | 0) + ((world.pollution / 200) | 0) - seasonG;
+  if (off > 0 && world.temp < 0 && shield < 10 && world.greenhouseEvent < 0)
+    world.greenhouseEvent = addEvent(world, 'greenhouse', `天氣變冷了。大家用${ERAS[world.era].name}時代的技術在田邊搭起溫室，作物只少長一部分（寒害減為 ${shield * 10}%）。`);
 
   for (let i = 0; i < CELLS; i++) {
     const k = kind[i];

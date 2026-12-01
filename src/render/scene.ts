@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HOUSE_STYLE, Workplaces } from './buildings.ts';
 import { Houses } from './houses.ts';
 import { Sky } from './sky.ts';
+import { ModelLibrary } from './models.ts';
 import { FateFx } from './fate.ts';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -57,6 +58,7 @@ export class Stage {
   forest!: Forest;
   workplaces!: Workplaces;
   houses!: Houses;          // 民房、建地、公共建築（第 6-2 段）
+  models!: ModelLibrary;    // glTF 模型替換接口（第 6-4 段）
   fate!: FateFx;
   people!: People;
   rain = new Rain();
@@ -144,8 +146,12 @@ export class Stage {
     this.terrain = new Terrain(map);
     this.village = new Village(map, this.terrain);
     this.forest = new Forest(map, this.terrain);
-    this.workplaces = new Workplaces(this.terrain, this.village.windows);
-    this.houses = new Houses(this.terrain, this.village.windows);
+    // glTF 模型庫（第 6-4 段）：每次建場景都重新讀對照表；載入完成就讓房子與工作場所重建
+    this.models = new ModelLibrary(this.village.windows);
+    this.workplaces = new Workplaces(this.terrain, this.village.windows, this.models);
+    this.houses = new Houses(this.terrain, this.village.windows, this.models);
+    this.models.onChange = () => { this.houses.invalidate(); this.workplaces.invalidate(); };
+    void this.models.load();
     this.fate = new FateFx(this.terrain, map.plaza);
     this.people = new People(first.residents, map.h, map.plaza);
     this.snow = new Snow((x, z) => this.groundAt(x, z));
