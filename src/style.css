@@ -98,3 +98,22 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   background: rgba(20, 16, 12, 0.92); border: 1px solid var(--brass); border-radius: 12px; z-index: 20; text-align: center; }
 .ending-card h2 { color: var(--brass); font-size: 26px; margin: 0 0 12px; letter-spacing: 0.1em; }
 .ending-card p { line-height: 1.7; }
+
+/* 手機（窄螢幕）：工具列縮小並換行、面板改成下方可捲動的一塊、居民卡片貼齊左右 */
+@media (max-width: 600px) {
+  body { font-size: 12px; }
+  .bar { top: 6px; left: 6px; right: 6px; padding: 6px 8px; gap: 6px 8px; }
+  .brand { font-size: 14px; }
+  .brand small { display: none; }
+  .speeds button { min-width: 0; padding: 4px 7px; }
+  .acts button, .acts select { padding: 3px 7px; font-size: 11px; }
+  #stormKind { max-width: 120px; }
+  .temp input { width: 80px; }
+  .side { left: 6px; right: 6px; bottom: 44px; height: 34vh; overflow-y: auto; gap: 6px; }
+  .box { padding: 8px 10px; }
+  .card { left: 6px; right: 6px; width: auto; bottom: calc(34vh + 52px); }
+  .perf { left: 6px; right: 6px; bottom: 6px; padding: 4px 6px; }
+  #perf { display: none; }
+  .hint { display: none; }
+  .ending-card { padding: 18px 16px; }
+}

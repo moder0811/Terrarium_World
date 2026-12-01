@@ -27,6 +27,8 @@ const QUALITY: Record<Quality, { pr: number; ao: boolean; aoScale: number; aoSam
 
 // detectQuality：偵測到獨立顯示卡（NVIDIA、AMD）才預設極高；內建顯示晶片預設高。查不到顯示卡名稱時保守用高。
 export function detectQuality(renderer: THREE.WebGLRenderer): Quality {
+  // 手機、平板（主要輸入是觸控）一律用低畫質：GTAO 與大陰影貼圖在行動 GPU 上太重，也比較耗電發熱
+  if (matchMedia('(pointer: coarse)').matches) return 'low';
   const gl = renderer.getContext();
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
   const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
@@ -168,8 +170,10 @@ export class Stage {
     const w = this.host.clientWidth, h = this.host.clientHeight;
     if (w < 2 || h < 2) return; // 視窗被縮到看不見時不重設尺寸，避免建立 0 大小的緩衝區
     const aspect = w / Math.max(1, h);
-    this.camera.left = -this.viewH * aspect / 2; this.camera.right = this.viewH * aspect / 2;
-    this.camera.top = this.viewH / 2; this.camera.bottom = -this.viewH / 2;
+    // 直式螢幕（手機）：取景高度固定時左右會切掉玻璃球，所以至少保留 70 單位的寬度，高度跟著放大
+    const vh = Math.max(this.viewH, 70 / aspect);
+    this.camera.left = -vh * aspect / 2; this.camera.right = vh * aspect / 2;
+    this.camera.top = vh / 2; this.camera.bottom = -vh / 2;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
