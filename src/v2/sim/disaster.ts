@@ -17,7 +17,9 @@ export interface Quake {
   id: number;              // 等於年表那筆的編號（一定不重複）
   tick: number;            // 發生的 tick
   x: number; y: number;    // 震央（格）
-  mag: number;             // 級數 1–3（影響範圍與倒塌比例）
+  // [舊代碼備查 2026-12-02] 原本 mag 是遊戲級數 1–3；分級後改存「規模」（4.0–9.0），另存震央的最大震度
+  mag: number;             // 規模（地震釋放的能量，新聞上說的「規模 6.3」）
+  maxInt: string;          // 震央的最大震度（台灣震度分級：2、3、4、5弱、5強、6弱、6強、7）
   collapsed: number[];     // 倒塌的建築編號
   cracked: number;         // 震裂幾棟（隔天修好）
   hurt: number[];          // 受傷的居民編號
@@ -25,7 +27,51 @@ export interface Quake {
   stage: number;           // 0 剛發生；1 傷者已送走；2 開始重建；3 重建完成
 }
 
-export const QUAKE_RADIUS = [0, 30, 45, 60];   // 各級的影響半徑（格，1 格 4 公尺）：2 級約 180 公尺
+// [舊代碼備查 2026-12-02] 原本各級直接查半徑表。分級後半徑由規模推算（feltRadius）；
+// 這張表留給舊的遊戲級數 1–3 當上限參考（測試用），1–3 級對應規模 5.5／6.3／7.0（LEGACY_M10）。
+export const QUAKE_RADIUS = [0, 30, 45, 60];
+const LEGACY_M10 = [0, 55, 63, 70];
+
+// ===== 地震分級（2026-12-02）=====
+// 比喻：規模是炸彈的大小，震度是你站的地方搖得多厲害。房子倒不倒、人怎麼反應，看的是當地的震度。
+// 遊戲簡化（不是地震學公式）：震度以「十分之一級」的整數表示（例如 55 = 6 弱），從震央往外線性遞減到有感半徑為 0。
+// 全部用整數查表與內插，不用 Math.log、Math.exp，維持跨瀏覽器的確定性。
+const M_TABLE = [40, 50, 60, 70, 80, 90];          // 規模 × 10
+const R_TABLE = [12, 20, 35, 60, 100, 160];        // 有感半徑（格；1 格 4 公尺，規模 9 約 640 公尺，涵蓋大半個地圖）
+const I_TABLE = [35, 50, 60, 72, 85, 100];         // 震央的震度峰值（十分之一級；超過 70 的部分代表「7 級的範圍更大」）
+// 房子的耐震度依樣式年代：戰後紅磚最脆弱；1996 年以後（捷運、現在）對應 921 之後修訂的耐震規範，最耐震
+const CRACK_AT = [38, 42, 45, 50, 53];             // 震度達到這個值開始可能震裂（依年代 0–4）
+const FALL_AT = [48, 53, 56, 62, 65];              // 震度達到這個值開始可能倒塌
+export const FLEE_AT = 30;                          // 震度 4 以上，附近的人跑去避難
+const INT_LABELS: [number, string][] = [[65, '7'], [60, '6強'], [55, '6弱'], [50, '5強'], [45, '5弱'], [35, '4'], [25, '3'], [0, '2']];
+
+// lerp：在 M_TABLE 上依規模內插另一張表（整數運算）。
+function lerp(m10: number, table: number[]): number {
+  if (m10 <= M_TABLE[0]) return table[0];
+  for (let k = 1; k < M_TABLE.length; k++) {
+    if (m10 <= M_TABLE[k]) return table[k - 1] + Math.floor((table[k] - table[k - 1]) * (m10 - M_TABLE[k - 1]) / (M_TABLE[k] - M_TABLE[k - 1]));
+  }
+  return table[table.length - 1];
+}
+
+// toM10：輸入轉成「規模 × 10」的整數。1–3 是舊的遊戲級數（主控台與既有測試用），其餘當作規模（4.0–9.0）。
+export function toM10(mag: number): number {
+  if (mag >= 1 && mag <= 3 && Number.isInteger(mag)) return LEGACY_M10[mag];
+  return Math.max(40, Math.min(90, Math.round(mag * 10)));
+}
+
+// feltRadius：這個規模的有感半徑（格）。
+export function feltRadius(m10: number): number { return lerp(m10, R_TABLE); }
+
+// intensityAt：距離震央 d 格處的震度（十分之一級，0..70）。
+export function intensityAt(m10: number, d: number): number {
+  const R = feltRadius(m10);
+  if (d >= R) return 0;
+  return Math.min(70, Math.floor(lerp(m10, I_TABLE) * (R - d) / R));
+}
+
+// intLabel：震度數值 → 台灣震度分級的名稱。
+export function intLabel(i10: number): string { return INT_LABELS.find(([at]) => i10 >= at)![1]; }
 export const RESCUE_H = 4;                      // 傷者在現場等幾個遊戲小時，救護車來把人載去救護站
 export const HURT_DAYS = 1;                     // 在救護站待幾天才回家
 export const FLEE_H = 3;                        // 逃難的人在避難處待幾個遊戲小時
@@ -54,44 +100,55 @@ export function homeOf(st: Static, w: World, p: Person): number {
   return s >= 0 ? s : p.home;
 }
 
-// triggerQuake：在 (cx, cy) 格發生 mag 級地震。回傳這次地震的紀錄。
-// 倒塌機率：離震央越近越高。severity = 1 −（距離 ÷ 半徑），在 0..100 之間；
-// 雜湊值 < severity × 0.6 倒塌，< severity 震裂，其餘沒事。雜湊用建築編號與 tick，不耗亂數流。
+// triggerQuake：在 (cx, cy) 格發生地震。mag 是規模（4.0–9.0）；1–3 的整數是舊的遊戲級數（見 toM10）。回傳這次地震的紀錄。
+// 每棟房子先算當地震度 I，再依樣式年代的耐震門檻判斷：
+//   I ≥ 倒塌門檻：倒塌機率 = 20% + 每超過 1 點加 8%（最高 90%）；已震裂的房子門檻低 8 點（餘震時接著倒）
+//   I ≥ 震裂門檻：震裂機率 = 30% + 每超過 1 點加 10%（最高 95%）
+// 機率用建築編號與 tick 的雜湊決定，不耗亂數流，維持確定性。
+// [舊代碼備查 2026-12-02] 原本依「1 −（距離 ÷ 半徑）」的 severity 一律判斷，不分年代：
+//   if (h * 10 < sev * weak) 倒塌；else if (h < sev) 震裂。半徑查 QUAKE_RADIUS[級數]，半徑 1.3 倍內的人全部去避難。
 export function triggerQuake(st: Static, w: World, cx: number, cy: number, mag: number): Quake {
-  const R = QUAKE_RADIUS[Math.max(1, Math.min(3, mag))];
+  const m10 = toM10(mag);
   const sites = st.town.sites;
   const collapsed: number[] = [];
   let cracked = 0;
   for (let i = 0; i < sites.length; i++) {
     const s = sites[i];
     if (s.use === Use.Field || s.use === Use.Landmark || w.style[i] < 0 || w.ruin[i] === 2) continue;   // 田與地標不倒（地標有自己的精模，T7 再做損毀）
-    const dx = s.x + s.w / 2 - cx, dy = s.y + s.d / 2 - cy, d = Math.sqrt(dx * dx + dy * dy);
-    if (d >= R) continue;
-    const sev = Math.floor((R - d) * 100 / R), h = hash2(i, w.tick, 301) % 100;
-    if (h * 10 < sev * 6) { w.ruin[i] = 2; w.renov[i] = 0; collapsed.push(i); }   // 倒塌：鷹架也一起倒，之後重新開工
-    else if (h < sev && w.ruin[i] === 0) { w.ruin[i] = 1; cracked++; }
+    const dx = s.x + s.w / 2 - cx, dy = s.y + s.d / 2 - cy, I = intensityAt(m10, Math.sqrt(dx * dx + dy * dy));
+    if (!I) continue;
+    const era = Math.max(0, Math.min(4, w.style[i])), h = hash2(i, w.tick, 301) % 100;
+    const fall = FALL_AT[era] - (w.ruin[i] === 1 ? 8 : 0);
+    if (I >= fall && h < Math.min(90, 20 + (I - fall) * 8)) { w.ruin[i] = 2; w.renov[i] = 0; collapsed.push(i); }   // 倒塌：鷹架也一起倒，之後重新開工
+    else if (I >= CRACK_AT[era] && w.ruin[i] === 0 && h < Math.min(95, 30 + (I - CRACK_AT[era]) * 10)) { w.ruin[i] = 1; cracked++; }
   }
   if (collapsed.length || cracked) w.siteVer++;
   const ruined = new Set(collapsed);
   const shelter = nearestShelter(st, w, cx, cy);
   const hurt: number[] = [];
-  // 居民：倒塌的房子裡（不在路上）的人一半受傷，坐在瓦礫前等救護車；震央附近的其他人（包括睡著的人）跑去最近的避難處
+  let fled = 0;
+  // 居民：倒塌的房子裡（不在路上）的人一半受傷，坐在瓦礫前等救護車；當地震度 4 以上的其他人（包括睡著的人）跑去最近的避難處。
+  // 半夜大家在家睡覺，倒塌的房子裡人比較多，受傷的人自然比白天多。
   for (const p of w.people) {
     const px = p.x / FP, py = p.y / FP, dx = px - cx, dy = py - cy;
-    if (dx * dx + dy * dy >= R * R * 1.69) continue;    // 半徑 1.3 倍以外的人只覺得晃一下
-    if (p.evt >= 0) p.evt = -1;                          // 地震中斷街頭事件，事件收尾時不再動到他
+    const I = intensityAt(m10, Math.sqrt(dx * dx + dy * dy));
+    if (I < FLEE_AT && !(p.ri < 0 && ruined.has(p.at))) continue;   // 震度 3 以下：只覺得晃一下
+    if (p.evt >= 0) p.evt = -1;                                     // 地震中斷街頭事件，事件收尾時不再動到他
     if (p.ri < 0 && ruined.has(p.at) && hash2(p.id, w.tick, 302) % 2 === 0) {
       p.act = Act.Hurt; p.hurt = 1; p.until = w.tick + RESCUE_H * H;
       hurt.push(p.id);
       continue;
     }
     const to = nearestShelter(st, w, px, py);
-    if (to >= 0) go(p, to, Act.Flee, w.tick + FLEE_H * H);
+    if (to >= 0) { go(p, to, Act.Flee, w.tick + FLEE_H * H); fled++; }
   }
   const where = placeName(st, nearestSite(st, cx, cy));
-  const text = `${timeText(w.tick)}，${where}一帶發生 ${mag} 級地震，倒了 ${collapsed.length} 棟房子、震裂 ${cracked} 棟，${hurt.length} 人受傷，附近的人都跑到空地避難`;
+  const M = (m10 / 10).toFixed(1), maxInt = intLabel(intensityAt(m10, 0));
+  const harm = collapsed.length || cracked || hurt.length
+    ? `倒了 ${collapsed.length} 棟房子、震裂 ${cracked} 棟，${hurt.length} 人受傷` : '房子都沒事，大家只是嚇了一跳';
+  const text = `${timeText(w.tick)}，${where}一帶發生規模 ${M} 地震，震央最大震度 ${maxInt} 級，${harm}` + (fled ? `，${fled} 人跑到空地避難` : '');
   const id = addChronicle(w, 'quake', text, -1, hurt.slice(0, 12), shelter >= 0 ? shelter : nearestSite(st, cx, cy));
-  const q: Quake = { id, tick: w.tick, x: cx, y: cy, mag, collapsed, cracked, hurt, shelter, stage: 0 };
+  const q: Quake = { id, tick: w.tick, x: cx, y: cy, mag: m10 / 10, maxInt, collapsed, cracked, hurt, shelter, stage: 0 };
   w.quakes.push(q);
   if (w.quakes.length > 8) w.quakes.shift();   // 只留最近 8 次（存檔不會無限長大）
   w.disVer++;
@@ -131,25 +188,31 @@ export function disasterTick(w: World): void {
 
 // disasterDay：每天開頭（在 cityDay 之後）：震裂的房子修好；倒塌的房子依序搭鷹架重建；全部蓋好時寫一筆重建完成。
 // 重建完工由 city.ts 的 cityDay 處理（換成當下年代的樣式與層數，並清掉 ruin），這裡只負責開工與年表。
+// [舊代碼備查 2026-12-02] 原本只依 w.quakes 裡每次地震的 collapsed 清單排重建；地震紀錄只留 8 次，
+// 連震 12 次時被擠掉的那幾次，倒塌的房子永遠沒人排重建（實測 60 天後還有 51 棟瓦礫）。
+// 改成每天直接掃描整張地圖的瓦礫，年表節點才看地震紀錄，紀錄被擠掉也不影響重建。
 export function disasterDay(w: World): void {
   let changed = false;
+  // 「剛震完」：半天內發生的地震，它倒的房子等隔天才開工，震裂的也先不修（避免當天震裂、當天就修好）
+  const fresh = new Set<number>();
+  for (const q of w.quakes) if (w.tick < q.tick + TICKS_PER_DAY / 2) for (const i of q.collapsed) fresh.add(i);
+  const anyFresh = w.quakes.some(q => w.tick < q.tick + TICKS_PER_DAY / 2);
+  if (!anyFresh) for (let i = 0; i < w.ruin.length; i++) if (w.ruin[i] === 1) { w.ruin[i] = 0; changed = true; }
   for (const q of w.quakes) {
-    if (q.stage >= 3 || w.tick < q.tick + TICKS_PER_DAY / 2) continue;   // 當天半夜才剛震完的，等隔天
-    if (q.stage < 2) {
-      for (let i = 0; i < w.ruin.length; i++) if (w.ruin[i] === 1) { w.ruin[i] = 0; changed = true; }
-      if (q.collapsed.length) addChronicle(w, 'quake:rebuild', `倒塌的 ${q.collapsed.length} 棟房子開始搭鷹架重建，房子倒了的人家先住在避難處`, q.id, [], q.collapsed[0]);
-      q.stage = 2; w.disVer++;
-    }
-    let budget = REBUILD_PER_DAY;
-    for (const i of q.collapsed) {
-      if (!budget) break;
-      if (w.ruin[i] !== 2 || w.renov[i]) continue;
-      w.renov[i] = w.tick + RENOV_DAYS * TICKS_PER_DAY; budget--; changed = true;
-    }
-    if (q.collapsed.every(i => w.ruin[i] !== 2)) {
-      q.stage = 3; w.disVer++;
-      if (q.collapsed.length) addChronicle(w, 'quake:done', `震災重建完成，${q.collapsed.length} 棟新房子都換成這個年代的樣式`, q.id, [], q.collapsed[0]);
-    }
+    if (q.stage >= 2 || w.tick < q.tick + TICKS_PER_DAY / 2) continue;
+    if (q.collapsed.length) addChronicle(w, 'quake:rebuild', `倒塌的 ${q.collapsed.length} 棟房子開始搭鷹架重建，房子倒了的人家先住在避難處`, q.id, [], q.collapsed[0]);
+    q.stage = 2; w.disVer++;
+  }
+  // 重建開工：整張地圖的瓦礫依建築編號排隊，每天最多 REBUILD_PER_DAY 間
+  let budget = REBUILD_PER_DAY;
+  for (let i = 0; i < w.ruin.length && budget; i++) {
+    if (w.ruin[i] !== 2 || w.renov[i] || fresh.has(i)) continue;
+    w.renov[i] = w.tick + RENOV_DAYS * TICKS_PER_DAY; budget--; changed = true;
+  }
+  for (const q of w.quakes) {
+    if (q.stage !== 2 || !q.collapsed.every(i => w.ruin[i] !== 2)) continue;
+    q.stage = 3; w.disVer++;
+    if (q.collapsed.length) addChronicle(w, 'quake:done', `震災重建完成，${q.collapsed.length} 棟新房子都換成這個年代的樣式`, q.id, [], q.collapsed[0]);
   }
   if (changed) w.siteVer++;
 }

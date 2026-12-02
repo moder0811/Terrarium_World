@@ -117,7 +117,9 @@ function updateCensus(a: Int32Array, tick: number): void {
 // 開發者模式下，環狀選單選「地震」後點地圖選震央；收到 Worker 送來的新地震時：鏡頭推到震央、切 1×、晃鏡頭、播地鳴與碎裂聲。
 const sfx = new Sfx();
 const seenQuakes = new Set<number>();
-let armed = 0;   // 選了地震、等玩家點震央：0 沒有，1–3 是級數
+// [舊代碼備查 2026-12-02] 原本 armed 存遊戲級數 1–3；分級後改存規模，選單依序切換 MAGS
+const MAGS = [5, 6, 7, 8, 9];   // 開發者模式可選的規模（之後一般玩家依天災計解鎖，8、9 是傳說級）
+let armed = 0;   // 選了地震、等玩家點震央：0 沒有，其餘是規模
 stage.disaster.onArrive = () => sfx.siren();
 
 // onQuakes：Worker 送來最近幾次地震；第一次看到、而且是剛發生的（讀檔帶進來的舊地震不重播）才演開場。
@@ -128,18 +130,22 @@ function onQuakes(list: Quake[], tick: number): void {
     seenQuakes.add(q.id);
     if (tick - q.tick > 30) continue;
     intro = null; stage.follow = -1;
-    stage.lookAt((q.x + 0.5) * CELL_M, (q.y + 0.5) * CELL_M, 150);
+    // 規模越大，鏡頭拉得越遠（看得到整片災區）、晃得越久越大、地鳴越響。k：規模 4 → 0、規模 9 → 1
+    const k = Math.max(0, Math.min(1, (q.mag - 4) / 5));
+    stage.lookAt((q.x + 0.5) * CELL_M, (q.y + 0.5) * CELL_M, 120 + k * 380);
     setSpeed(1);   // 慢下來看災情：1× 時煙塵約 40 秒、救護車約 25 秒後到
-    stage.shake(0.6 + q.mag * 0.35, 2500 + q.mag * 700);
-    sfx.rumble(q.mag / 3); sfx.crashes(q.collapsed.length);
+    // [舊代碼備查 2026-12-02] 原本依遊戲級數：stage.shake(0.6 + q.mag * 0.35, 2500 + q.mag * 700); sfx.rumble(q.mag / 3);
+    stage.shake(0.3 + k * 1.8, 1500 + k * 4500);
+    sfx.rumble(k); sfx.crashes(q.collapsed.length);
   }
 }
 
-// quakeAt：在世界座標 (x, z) 引發 mag 級地震（換成格子後送給 Worker）。
+// quakeAt：在世界座標 (x, z) 引發規模 mag 的地震（換成格子後送給 Worker）。
 function quakeAt(x: number, z: number, mag: number): void {
   send({ type: 'quake', x: Math.floor(x / CELL_M), y: Math.floor(z / CELL_M), mag });
 }
-if (DEV) (window as unknown as { __quake: (mag?: number) => void }).__quake = (mag = 2) => quakeAt(stage.controls.target.x, stage.controls.target.z, mag);   // 除錯用：在畫面中心震
+// 除錯用：在畫面中心震，參數是規模（例如 __quake(7.3)）
+if (DEV) (window as unknown as { __quake: (mag?: number) => void }).__quake = (mag = 6) => quakeAt(stage.controls.target.x, stage.controls.target.z, mag);
 
 let toastTimer = 0;
 // toast：畫面上方短暫顯示一行訊息。
@@ -207,9 +213,10 @@ const wheel = new Wheel($('wheel'), wheelItems, key => {
   else if (key === 'jumpEra') { send({ type: 'jumpEra' }); toast('快轉到下一個年代（幾秒）'); }
   else if (key === 'sound') { sfx.muted = !sfx.muted; toast(sfx.muted ? '音效關閉' : '音效開啟'); }
   else if (key === 'quake') {
-    // 連續選「地震」會換級數：2 級 → 3 級 → 1 級 → 2 級…
-    armed = armed ? armed % 3 + 1 : 2;
-    toast(`點地圖選震央（${armed} 級地震）；再選一次「地震」換級數`);
+    // 連續選「地震」會換規模：6 → 7 → 8 → 9 → 5 → 6…（第一次選是規模 6）
+    // [舊代碼備查 2026-12-02] 原本換遊戲級數：armed = armed ? armed % 3 + 1 : 2;
+    armed = armed ? MAGS[(MAGS.indexOf(armed) + 1) % MAGS.length] : 6;
+    toast(`點地圖選震央（規模 ${armed}${armed >= 8 ? '，傳說級' : ''}）；再選一次「地震」換規模`);
   }
 });
 if (DEV) (window as unknown as { __jumpEra: () => void }).__jumpEra = () => send({ type: 'jumpEra' });   // 除錯用：主控台跳下一個年代
