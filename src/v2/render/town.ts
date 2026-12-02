@@ -9,7 +9,8 @@ import { hash2 } from '../../sim/rng.ts';
 import { CELL_M, CHUNK, CHUNKS_X, Land, MAP_H, MAP_W } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, Use, type Site, type Town } from '../sim/town.ts';
-import { buildHouse, GeoBuilder, type HouseSpec } from './houseKit.ts';
+import { addCracks, buildHouse, buildRubble, GeoBuilder, type HouseSpec } from './houseKit.ts';
+import { SITE_CRACKED, SITE_OK, SITE_RUBBLE, SITE_SCAFFOLD } from '../sim/world.ts';
 import { cellX, cellZ } from './terrain.ts';
 
 // 牆面與屋頂配色（1945 年版）
@@ -152,14 +153,21 @@ export class TownView {
     for (const k of this.bySite[c]) {
       const s = town.sites[k], st = this.style[k];
       if (st < 0) continue;                            // 還沒蓋或已拆（眷村變公園）
-      if (s.row && st === 0 && !this.scaffold[k]) {
+      const sc = this.scaffold[k];                     // 狀態：0 完好、1 鷹架、2 震裂、3 瓦礫（world.ts 的 SITE_*）
+      // T6：倒塌的房子畫瓦礫；震裂的照常畫房子，再加裂縫與碎塊（街屋列的震裂間改用一般拼法，才加得上裂縫）
+      if (sc === SITE_RUBBLE) { g.setTransform(siteMatrix(map, s)); buildRubble(g, { ...specOf(s, 0.8), seed: hash2(s.x, s.y, 71) }); continue; }
+      // [舊代碼備查 2026-12-02] 原本：if (s.row && st === 0 && !this.scaffold[k]) {（scaffold 只有 0/1 兩種）
+      if (s.row && st === 0 && sc === SITE_OK) {
         const key = `${hash2(s.x, s.y, 9) % ROW_WALLS.length}.${Math.min(2, this.floors[k])}`;
         if (!rowsHere.has(key)) rowsHere.set(key, []);
         rowsHere.get(key)!.push(k);
         continue;
       }
       g.setTransform(siteMatrix(map, s));
-      buildHouse(g, { ...specOf(s, 0.8), floors: this.floors[k], era: st, scaffold: !!this.scaffold[k], seed: hash2(s.x, s.y, 71) });
+      // [舊代碼備查 2026-12-02] 原本 scaffold: !!this.scaffold[k]；T6 狀態多了震裂（2）與瓦礫（3），只有 1 是鷹架
+      const spec = { ...specOf(s, 0.8), floors: this.floors[k], era: st, scaffold: sc === SITE_SCAFFOLD, seed: hash2(s.x, s.y, 71) };
+      buildHouse(g, spec);
+      if (sc === SITE_CRACKED) addCracks(g, spec);
     }
     if (g.pos.length) {
       const mesh = new THREE.Mesh(g.build(), this.mat);

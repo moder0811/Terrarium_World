@@ -259,3 +259,40 @@ function buildScaffold(g: GeoBuilder, s: HouseSpec): void {
   g.box(0, 0.6, D / 2 + 0.1, W + 0.1, H - 0.8, 0.05, '#3f6b4a');
   g.box(W / 2 + 0.1, 0.6, 0, 0.05, H - 0.8, D * 0.7, '#3f6b4a');
 }
+
+// ===== T6 地震：瓦礫與震裂（SPEC 第 9 節）=====
+// 玩具感的倒塌：房子變成一堆積木碎塊，殘留一角斷牆和一片歪掉的屋頂；不畫人被壓在下面。
+// 碎塊位置與大小用 seed 推出的簡單亂數（LCG，線性同餘產生器），同一棟每次重建分塊都長一樣。自學關鍵字：LCG、procedural debris。
+
+// lcg：回傳一個 0..1 的亂數產生器（只給畫面用，不影響模擬的確定性）。
+function lcg(seed: number): () => number {
+  let x = (seed >>> 0) || 1;
+  return () => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return x / 4294967296; };
+}
+
+// buildRubble：倒塌的房子。中間堆高、四周散開；顏色取牆色、屋頂色和灰色水泥塊。
+export function buildRubble(g: GeoBuilder, s: HouseSpec): void {
+  const { W, D } = s, r = lcg(s.seed ?? 1);
+  g.box(0, -0.6, 0, W, 0.9, D, STONE);                                   // 地基還在
+  const cols = [s.wall, s.wall, s.roof, '#9b958a', '#6f6a62'];
+  for (let i = 0; i < 18; i++) {
+    const ax = (r() - 0.5) * W * 0.9, az = (r() - 0.5) * D * 0.9;
+    const near = 1 - Math.min(1, Math.hypot(ax / W, az / D) * 1.6);    // 越靠中間堆越高
+    const sx = 0.5 + r() * 1.8, sz = 0.5 + r() * 1.8, sy = 0.25 + r() * (0.5 + near * 1.4);
+    g.box(ax, 0.3 + r() * near * 0.6, az, sx, sy, sz, cols[(r() * cols.length) | 0]);
+  }
+  g.box(-W / 2 + 0.4, 0.3, -D / 2 + 0.4, 0.5, 1.6 + r() * 1.6, D * 0.45, s.wall);   // 一角斷牆
+  g.gable(W * 0.12, 0.9, D * 0.05, W * 0.6, 0.8, D * 0.5, s.roof, r() < 0.5);       // 塌下來的一片屋頂
+}
+
+// addCracks：震裂的房子：正面牆上一道黑色裂縫（三段折線），牆角掉一小堆碎塊。房子本身照常畫。
+export function addCracks(g: GeoBuilder, s: HouseSpec): void {
+  const { W, D } = s, r = lcg((s.seed ?? 1) + 7), z = D / 2 - 0.1;
+  let x = (r() - 0.5) * W * 0.5, y = 0.6 + r() * 0.8;
+  for (let k = 0; k < 3; k++) {
+    const dx = (r() - 0.5) * 1.2, dy = 0.8 + r() * 0.6;
+    g.box(x + dx / 2, y, z, Math.abs(dx) + 0.12, dy, 0.08, '#1d1b19');
+    x += dx; y += dy;
+  }
+  for (let i = 0; i < 4; i++) g.box(W / 2 - 0.3 + (r() - 0.5) * 0.9, 0.3, D / 2 + 0.5 + r() * 0.8, 0.3 + r() * 0.5, 0.2 + r() * 0.3, 0.3 + r() * 0.5, i % 2 ? s.wall : '#8a847a');
+}

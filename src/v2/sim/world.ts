@@ -10,11 +10,14 @@ import { buildGraph, RouteCache, type RoadGraph } from './roads.ts';
 import { buildTown, siteCenter, Use, type Town } from './town.ts';
 import { cityDay, cityInit, yearOf } from './city.ts';
 import { eventsDay, eventsTick, type Chronicle, type StreetEvent } from './events.ts';
+import { disasterDay, disasterTick, homeOf, hurtStep, type Quake } from './disaster.ts';
 
 // 居民行動（as const 物件代替 enum）
-export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4, Event: 5 } as const;   // Event：被叫去參加街頭事件（T5）
+// Event：被叫去參加街頭事件（T5）；Flee：地震後跑去避難（T6）；Hurt：地震受傷（T6，先坐在瓦礫前，再被送去救護站）
+// [舊代碼備查 2026-12-02] 原本到 Event: 5 為止：export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4, Event: 5 } as const;
+export const Act = { Idle: 0, Sleep: 1, Eat: 2, Work: 3, Leisure: 4, Event: 5, Flee: 6, Hurt: 7 } as const;
 export type ActId = (typeof Act)[keyof typeof Act];
-export const ACT_NAMES = ['在家', '睡覺', '吃飯', '上班上學', '逛街', '街頭事件'] as const;
+export const ACT_NAMES = ['在家', '睡覺', '吃飯', '上班上學', '逛街', '街頭事件', '避難', '受傷'] as const;
 
 // 身分：依年齡決定。持家的大人不上班（戰後很多家庭是一人在外工作）
 export const Role = { Child: 0, Student: 1, Worker: 2, Homemaker: 3, Elder: 4 } as const;
@@ -33,6 +36,7 @@ export interface Person {
   until: number;                               // 手上的事做到第幾個 tick
   energy: number; hunger: number;              // 0..1000：體力越低越累；飢餓越高越餓
   evt: number;                                 // 正在參加的街頭事件編號，−1 表示沒有（T5）
+  hurt: number;                                // 地震受傷的階段（T6）：0 沒事、1 坐在瓦礫前等救護車、2 在救護站休息
 }
 
 export interface World {
@@ -50,6 +54,9 @@ export interface World {
   chronicle: Chronicle[]; nextCid: number;
   plans: { start: number; type: number; site: number }[];
   street: StreetEvent[]; streetVer: number;
+  // 天災（T6，disaster.ts）：每棟建築的損毀（0 完好、1 震裂、2 倒塌）、最近幾次地震、版本號（有變才送給畫面）
+  ruin: number[];
+  quakes: Quake[]; disVer: number;
 }
 
 // 靜態資料：地圖、路網、建築、路線快取。每個執行緒只建一次（約 0.3 秒）。
@@ -121,14 +128,14 @@ export function createWorld(seed: number): World {
           id: people.length, name: surname + GIVEN[rndInt(rng, GIVEN.length)], age, role, home, work, market, shops: near3.slice(1),
           wake: 5 * TICKS_PER_HOUR + rndInt(rng, 2 * TICKS_PER_HOUR), bed: 21 * TICKS_PER_HOUR + rndInt(rng, 2 * TICKS_PER_HOUR + 15),
           x: (c % MAP_W) * FP + FP / 2, y: ((c / MAP_W) | 0) * FP + FP / 2,
-          act: Act.Sleep, at: home, from: home, ri: -1, until: 0, energy: 700, hunger: 300, evt: -1,
+          act: Act.Sleep, at: home, from: home, ri: -1, until: 0, energy: 700, hunger: 300, evt: -1, hurt: 0,
         });
         placed++;
       }
     }
   });
   const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people, era: 0, ...cityInit(st), parkDone: false, siteVer: 0,
-    chronicle: [], nextCid: 1, plans: [], street: [], streetVer: 0 };
+    chronicle: [], nextCid: 1, plans: [], street: [], streetVer: 0, ruin: st.town.sites.map(() => 0), quakes: [], disVer: 0 };
   for (const p of people) p.until = START_TICK + ((p.wake - START_TICK + TICKS_PER_DAY) % TICKS_PER_DAY);
   eventsDay(st, w);   // 開局當天也排街頭事件（之後每天 0 點排）
   return w;
@@ -161,7 +168,9 @@ export function go(p: Person, site: number, act: ActId, until: number): void {
 // walk：沿路線走一個 tick 的距離（WALK_FP），走完整條路線就把 ri 設回 −1。
 function walk(st: Static, p: Person): void {
   const r = routeOf(st, p);
-  let budget = WALK_FP;
+  // 避難時用跑的（兩倍步速，畫面上自動換成跑步動作）
+  // [舊代碼備查 2026-12-02] 原本一律 let budget = WALK_FP;
+  let budget = p.act === Act.Flee ? WALK_FP * 2 : WALK_FP;
   while (budget > 0 && p.ri < r.length) {
     const c = r[p.ri];
     const tx = (c % MAP_W) * FP + FP / 2, ty = ((c / MAP_W) | 0) * FP + FP / 2;
@@ -190,7 +199,9 @@ function decide(st: Static, w: World, p: Person): void {
   // 上班上學：在時段內 800 分；每 6 天輪休 1 天（依編號錯開，街上不會整城同一天放假）
   const [s0, s1] = shift(st, p);
   const dayOff = (day + p.id) % 6 === 0 && p.role === Role.Worker;
-  const sWork = p.work >= 0 && !dayOff && tod >= s0 && tod < s1 - H / 2 ? 800 : 0;
+  // T6：上班的地方震倒了，重建好之前不用上班（停工）
+  // [舊代碼備查 2026-12-02] 原本：const sWork = p.work >= 0 && !dayOff && tod >= s0 && tod < s1 - H / 2 ? 800 : 0;
+  const sWork = p.work >= 0 && w.ruin[p.work] !== 2 && !dayOff && tod >= s0 && tod < s1 - H / 2 ? 800 : 0;
   // 吃飯：越餓分數越高
   const sEat = p.hunger > 550 ? p.hunger - 100 : 0;
   // 逛街：傍晚與放假時想出門走走，加一點每天不同的隨機性（hash，不耗亂數流）
@@ -199,20 +210,23 @@ function decide(st: Static, w: World, p: Person): void {
   const sIdle = 250;
 
   const best = Math.max(sSleep, sWork, sEat, sLeisure, sIdle);
+  // T6：房子震倒、還沒重建好的人家，「回家」改成去避難處（disaster.ts 的 homeOf）
+  // [舊代碼備查 2026-12-02] 原本下面三處都直接用 p.home
+  const home = homeOf(st, w, p);
   if (best === sSleep) {
     const wakeAt = base + p.wake + (tod >= p.wake ? TICKS_PER_DAY : 0);
-    go(p, p.home, Act.Sleep, night ? wakeAt : w.tick + 2 * H);
+    go(p, home, Act.Sleep, night ? wakeAt : w.tick + 2 * H);
   } else if (best === sWork) go(p, p.work, Act.Work, base + s1);
   else if (best === sEat) {
     // 在家附近就回家吃，在外面就去常去的店吃
-    const where = p.at === p.home || p.ri >= 0 ? p.home : p.market;
+    const where = p.at === home || p.ri >= 0 ? home : p.market;
     go(p, where, Act.Eat, w.tick + 15);
   } else if (best === sLeisure) {
     // 逛街地點：常去的店、離家近的另外兩間店之一，或學校前的空地（每天依雜湊換，不耗亂數流）
     // [舊代碼備查 2026-12-01] 原本三分之二去學校：整區的人擠到同一所學校前，畫面上圍成一個大圓圈
     const pick = pickLeisure(st, w, p, day, tod, dayOff);
     go(p, pick >= 0 ? pick : p.market, Act.Leisure, Math.min(w.tick + H + rndInt(w.rng, H), base + p.bed));
-  } else go(p, p.home, Act.Idle, w.tick + H / 2 + rndInt(w.rng, H / 2));
+  } else go(p, home, Act.Idle, w.tick + H / 2 + rndInt(w.rng, H / 2));
 }
 
 // pickLeisure：逛街去哪裡（T3 加入地標）。每個候選地點有權重，依時段、季節、年份、住哪一區決定；
@@ -243,15 +257,19 @@ function pickLeisure(st: Static, w: World, p: Person, day: number, tod: number, 
 export function step(w: World): void {
   const st = getStatic();
   w.tick++;
-  if (w.tick % TICKS_PER_DAY === 0) { cityDay(st, w); eventsDay(st, w); }   // 每天開頭：年代與改建（city.ts）、排今天的街頭事件（events.ts）
+  // 每天開頭：年代與改建（city.ts）、震災修復與重建開工（disaster.ts，要在 cityDay 完工之後）、排今天的街頭事件（events.ts）
+  // [舊代碼備查 2026-12-02] 原本沒有 disasterDay：if (w.tick % TICKS_PER_DAY === 0) { cityDay(st, w); eventsDay(st, w); }
+  if (w.tick % TICKS_PER_DAY === 0) { cityDay(st, w); disasterDay(w); eventsDay(st, w); }
   eventsTick(st, w);
+  disasterTick(w);
   for (const p of w.people) {
     // 需求：每 tick 餓一點；睡著時體力回升，醒著時下降；吃飯時飢餓快速下降
     p.hunger = Math.min(1000, p.hunger + 1);
     if (p.ri >= 0) { walk(st, p); p.energy = Math.max(0, p.energy - 1); continue; }
     if (p.act === Act.Sleep) p.energy = Math.min(1000, p.energy + 2); else p.energy = Math.max(0, p.energy - 1);
     if (p.act === Act.Eat) p.hunger = Math.max(0, p.hunger - 40);
-    if (w.tick >= p.until) decide(st, w, p);
+    // 受傷的人時間到了先換受傷階段（送救護站），處理過就不再 decide
+    if (w.tick >= p.until && !hurtStep(st, w, p)) decide(st, w, p);
   }
 }
 
@@ -274,8 +292,11 @@ export function hashWorld(w: World): string {
   let x = 0x811c9dc5;
   const mix = (v: number) => { x ^= v | 0; x = Math.imul(x, 0x01000193); };
   mix(w.tick); mix(w.rng.s); mix(w.era); mix(w.siteVer); mix(w.nextCid); mix(w.streetVer);
-  for (const p of w.people) mix(p.evt);
-  for (let i = 0; i < w.style.length; i++) { mix(w.style[i]); mix(w.floors[i]); mix(w.renov[i]); }
+  for (const p of w.people) { mix(p.evt); mix(p.hurt); }
+  // T6：損毀與地震紀錄也納入雜湊（重播驗證要能抓到地震造成的差異）
+  // [舊代碼備查 2026-12-02] 原本只有 for (const p of w.people) mix(p.evt); 與樣式、層數、鷹架
+  mix(w.disVer); mix(w.quakes.length);
+  for (let i = 0; i < w.style.length; i++) { mix(w.style[i]); mix(w.floors[i]); mix(w.renov[i]); mix(w.ruin[i]); }
   for (const p of w.people) { mix(p.x); mix(p.y); mix(p.act); mix(p.at); mix(p.from); mix(p.ri); mix(p.until); mix(p.energy); mix(p.hunger); }
   return (x >>> 0).toString(16).padStart(8, '0');
 }
@@ -294,15 +315,24 @@ export function makeSnapshot(w: World): { tick: number; people: Int32Array } {
     const o = k * SNAP_STRIDE, use = sites[p.at].use;
     const outdoorWork = p.act === Act.Work && (use === Use.Field || use === Use.Shop);
     a[o] = p.x; a[o + 1] = p.y; a[o + 2] = p.act;
-    a[o + 3] = p.ri >= 0 ? 1 : (p.act === Act.Leisure || p.act === Act.Event || outdoorWork) ? 0 : 2;
+    // T6：避難的人在空地上、受傷第 1 階段坐在瓦礫前，都算戶外（畫面要畫出來）
+    // [舊代碼備查 2026-12-02] 原本：a[o + 3] = p.ri >= 0 ? 1 : (p.act === Act.Leisure || p.act === Act.Event || outdoorWork) ? 0 : 2;
+    const outdoor = p.act === Act.Leisure || p.act === Act.Event || p.act === Act.Flee || (p.act === Act.Hurt && p.hurt === 1) || outdoorWork;
+    a[o + 3] = p.ri >= 0 ? 1 : outdoor ? 0 : 2;
     a[o + 4] = p.at; a[o + 5] = p.role;
   });
   return { tick: w.tick, people: a };
 }
 
-// siteSnapshot：建築狀態打包成型別陣列（每棟 3 個整數：樣式、層數、是否在搭鷹架），建築一有變動 Worker 就送一次。
+// siteSnapshot：建築狀態打包成型別陣列（每棟 3 個整數：樣式、層數、狀態），建築一有變動 Worker 就送一次。
+// 狀態（SITE_*）：0 完好、1 搭鷹架、2 震裂、3 倒塌成瓦礫。T6 把原本「是否搭鷹架」的 0/1 擴充成四種，陣列格式不變。
+export const SITE_OK = 0, SITE_SCAFFOLD = 1, SITE_CRACKED = 2, SITE_RUBBLE = 3;
 export function siteSnapshot(w: World): Int16Array {
   const a = new Int16Array(w.style.length * 3);
-  for (let i = 0; i < w.style.length; i++) { a[i * 3] = w.style[i]; a[i * 3 + 1] = w.floors[i]; a[i * 3 + 2] = w.renov[i] ? 1 : 0; }
+  // [舊代碼備查 2026-12-02] 原本：a[i * 3 + 2] = w.renov[i] ? 1 : 0;
+  for (let i = 0; i < w.style.length; i++) {
+    a[i * 3] = w.style[i]; a[i * 3 + 1] = w.floors[i];
+    a[i * 3 + 2] = w.renov[i] ? SITE_SCAFFOLD : w.ruin[i] === 2 ? SITE_RUBBLE : w.ruin[i] === 1 ? SITE_CRACKED : SITE_OK;
+  }
   return a;
 }

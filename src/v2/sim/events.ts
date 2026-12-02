@@ -72,8 +72,8 @@ export function placeName(st: Static, site: number): string {
   return `${DISTRICTS[s.district].name}的${['住家', '店家', '工坊', '學校', '田邊', ''][s.use]}`;
 }
 
-// timeText：「1983 年夏 第 2 天」
-function timeText(tick: number): string {
+// timeText：「1983 年夏 第 2 天」（T6 地震的年表也用，所以匯出）
+export function timeText(tick: number): string {
   const doy = Math.floor((tick % (TICKS_PER_DAY * DAYS_PER_YEAR)) / TICKS_PER_DAY);
   return `${yearOf(tick)} 年${SEASONS[(doy / 6) | 0]} 第 ${doy % 6 + 1} 天`;
 }
@@ -114,7 +114,9 @@ export function eventsTick(st: Static, w: World): void {
 function startEvent(st: Static, w: World, plan: Plan): void {
   const t = EVENT_TYPES[plan.type];
   const c = siteCenter(st.town.sites[plan.site]), cx = (c % MAP_W) * FP, cy = ((c / MAP_W) | 0) * FP;
-  const cand = w.people.filter(p => p.act !== Act.Sleep && p.role !== Role.Child && p.evt < 0)
+  // T6：受傷、避難中的人不會被叫去演街頭事件
+  // [舊代碼備查 2026-12-02] 原本：w.people.filter(p => p.act !== Act.Sleep && p.role !== Role.Child && p.evt < 0)
+  const cand = w.people.filter(p => p.act !== Act.Sleep && p.act !== Act.Hurt && p.act !== Act.Flee && p.hurt === 0 && p.role !== Role.Child && p.evt < 0)
     .map(p => [(p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy), p] as const)
     .sort((a, b) => a[0] - b[0] || a[1].id - b[1].id).slice(0, t.roles.length).map(a => a[1]);
   if (!cand.length) return;   // 深夜大家都睡了：這件事沒發生

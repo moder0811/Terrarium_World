@@ -8,6 +8,8 @@ import { ERAS, eraOfYear, yearOf } from './sim/city.ts';
 import { detectQuality, QUALITY, Stage, type Quality } from './render/stage.ts';
 import type { RosterEntry, ToMain, ToWorker } from './worker/protocol.ts';
 import { Wheel, type WheelItem } from '../ui/wheel.ts';
+import type { Quake } from './sim/disaster.ts';
+import { Sfx } from './render/sfx.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -69,6 +71,7 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
     cur = msg.people; curTick = msg.tick; curAt = now; stepMs = msg.stepMs;
     if (msg.roster) roster = msg.roster;
     if (msg.street) stage.events.setEvents(msg.street);
+    if (msg.quakes) onQuakes(msg.quakes, msg.tick);
     for (const c of msg.chron) addChron(c);
     if (msg.sites) rebuilt += stage.town.applySites(msg.sites);   // 建築有改建、新蓋、拆除：只重建變動的分塊
     stage.setYear(yearOf(curTick));
@@ -95,16 +98,48 @@ function setSpeed(k: number): void {
 setSpeed(speedIdx);
 
 // updateCensus：HUD 上的居民統計（睡覺、上班、在路上）。
+// T6：地震後多顯示受傷、避難人數；開發者模式在時間前面加標籤（SPEC 第 9.5 節：避免和正常遊玩搞混）
 function updateCensus(a: Int32Array, tick: number): void {
-  let sleep = 0, work = 0, walking = 0;
+  let sleep = 0, work = 0, walking = 0, hurt = 0, flee = 0;
   for (let o = 0; o < a.length; o += SNAP_STRIDE) {
+    if (a[o + 2] === Act.Hurt) hurt++;
+    else if (a[o + 2] === Act.Flee) flee++;
     if (a[o + 3] === 1) walking++;
     else if (a[o + 2] === Act.Sleep) sleep++;
     else if (a[o + 2] === Act.Work) work++;
   }
-  $('time').textContent = `${timeLabel(tick)}（${ERAS[eraOfYear(yearOf(tick))].name}）`;
-  $('census').textContent = `居民 ${a.length / SNAP_STRIDE}｜睡覺 ${sleep}｜上班上學 ${work}｜在路上 ${walking}`;
+  $('time').textContent = `${DEV ? '［開發者模式］' : ''}${timeLabel(tick)}（${ERAS[eraOfYear(yearOf(tick))].name}）`;
+  // [舊代碼備查 2026-12-02] 原本只有居民、睡覺、上班上學、在路上四項
+  $('census').textContent = `居民 ${a.length / SNAP_STRIDE}｜睡覺 ${sleep}｜上班上學 ${work}｜在路上 ${walking}` + (hurt ? `｜受傷 ${hurt}` : '') + (flee ? `｜避難 ${flee}` : '');
 }
+
+// ===== 天災（T6 第一段：地震）=====
+// 開發者模式下，環狀選單選「地震」後點地圖選震央；收到 Worker 送來的新地震時：鏡頭推到震央、切 1×、晃鏡頭、播地鳴與碎裂聲。
+const sfx = new Sfx();
+const seenQuakes = new Set<number>();
+let armed = 0;   // 選了地震、等玩家點震央：0 沒有，1–3 是級數
+stage.disaster.onArrive = () => sfx.siren();
+
+// onQuakes：Worker 送來最近幾次地震；第一次看到、而且是剛發生的（讀檔帶進來的舊地震不重播）才演開場。
+function onQuakes(list: Quake[], tick: number): void {
+  stage.disaster.setQuakes(list);
+  for (const q of list) {
+    if (seenQuakes.has(q.id)) continue;
+    seenQuakes.add(q.id);
+    if (tick - q.tick > 30) continue;
+    intro = null; stage.follow = -1;
+    stage.lookAt((q.x + 0.5) * CELL_M, (q.y + 0.5) * CELL_M, 150);
+    setSpeed(1);   // 慢下來看災情：1× 時煙塵約 40 秒、救護車約 25 秒後到
+    stage.shake(0.6 + q.mag * 0.35, 2500 + q.mag * 700);
+    sfx.rumble(q.mag / 3); sfx.crashes(q.collapsed.length);
+  }
+}
+
+// quakeAt：在世界座標 (x, z) 引發 mag 級地震（換成格子後送給 Worker）。
+function quakeAt(x: number, z: number, mag: number): void {
+  send({ type: 'quake', x: Math.floor(x / CELL_M), y: Math.floor(z / CELL_M), mag });
+}
+if (DEV) (window as unknown as { __quake: (mag?: number) => void }).__quake = (mag = 2) => quakeAt(stage.controls.target.x, stage.controls.target.z, mag);   // 除錯用：在畫面中心震
 
 let toastTimer = 0;
 // toast：畫面上方短暫顯示一行訊息。
@@ -155,8 +190,11 @@ const wheelItems: WheelItem[] = [
   { key: 'follow', label: '跟拍', icon: '◉' },
   { key: 'overview', label: '全景', icon: '◍' },
   { key: 'log', label: '年表', icon: '☰' },
+  { key: 'sound', label: '聲音', icon: '♪' },   // T6：音效開關
 ];
 if (DEV) wheelItems.push({ key: 'jumpEra', label: '下個年代', icon: '⏭' });   // 開發者模式（SPEC 第 9.5 節）
+// T6：開發者模式可隨時引發地震（SPEC 第 9.5 節）；一般玩家的天災計與解鎖之後再做
+if (DEV) wheelItems.push({ key: 'quake', label: '地震', icon: '≋' });
 const wheel = new Wheel($('wheel'), wheelItems, key => {
   intro = null;   // 玩家自己操作了，取消開場推近
   if (key === 'speed') { setSpeed((speedIdx + 1) % SPEEDS.length); toast(`速度：${SPEEDS[speedIdx][0]}`); }
@@ -167,6 +205,12 @@ const wheel = new Wheel($('wheel'), wheelItems, key => {
   } else if (key === 'overview') { stage.follow = -1; stage.lookAt(MAP_W * CELL_M / 2, MAP_H * CELL_M / 2, 5200); }
   else if (key === 'log') $('logSheet').hidden = !$('logSheet').hidden;
   else if (key === 'jumpEra') { send({ type: 'jumpEra' }); toast('快轉到下一個年代（幾秒）'); }
+  else if (key === 'sound') { sfx.muted = !sfx.muted; toast(sfx.muted ? '音效關閉' : '音效開啟'); }
+  else if (key === 'quake') {
+    // 連續選「地震」會換級數：2 級 → 3 級 → 1 級 → 2 級…
+    armed = armed ? armed % 3 + 1 : 2;
+    toast(`點地圖選震央（${armed} 級地震）；再選一次「地震」換級數`);
+  }
 });
 if (DEV) (window as unknown as { __jumpEra: () => void }).__jumpEra = () => send({ type: 'jumpEra' });   // 除錯用：主控台跳下一個年代
 $('wheelBtn').addEventListener('click', () => (wheel.isOpen ? wheel.close() : wheel.open(innerWidth / 2, innerHeight / 2)));
@@ -178,6 +222,8 @@ stage.renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.cli
 stage.renderer.domElement.addEventListener('pointerup', e => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;   // 移動超過 5 像素算拖曳
   const p = stage.pickGround(e.clientX, e.clientY);
+  // T6：選了地震之後的第一次點擊就是震央（點到地圖外就繼續等）
+  if (armed && p) { quakeAt(p.x, p.z, armed); armed = 0; $('card').hidden = true; return; }
   const c = p ? stage.vignettes.nearest(p.x, p.z) : null;
   if (!c || !c.scene) {
     // 沒點到角落：看看有沒有點到居民（地面點 2.5 公尺內最近的人），有就跟拍並跳出居民卡片（SPEC 第 8.3 節）
@@ -321,6 +367,7 @@ function frame(now: number): void {
     const a = Math.min(1, (now - curAt) / Math.max(16, interval));
     stage.setTime(FIXED_HOUR >= 0 ? FIXED_HOUR * TICKS_PER_DAY / 24 : prevTick + (curTick - prevTick) * a);
     stage.events.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now);   // 街頭事件的主角與臨時演員（T5）
+    stage.disaster.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now); // 地震的傷者、救護車、煙塵（T6，要在 events 之後，才不會被清掉）
     stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval);
   }
   // 車流與捷運：暫停時停住；快轉時跟著加快，但最多 4 倍（再快只會變成一片殘影）

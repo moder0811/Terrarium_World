@@ -4,7 +4,8 @@
 export { DAYS_PER_YEAR, MINUTES_PER_TICK, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR } from '../../sim/types.ts';
 import { TICKS_PER_HOUR } from '../../sim/types.ts';
 
-export const RULES_VERSION = 10;   // 10：V2 平行台北（地圖 256×384、路網、600 人）。V1 存檔（9 以前）不相容
+// [舊代碼備查 2026-12-02] 原本是 10：V2 平行台北（地圖 256×384、路網、600 人）。V1 存檔（9 以前）不相容
+export const RULES_VERSION = 11;   // 11：T6 地震（世界多了損毀、地震紀錄，居民多了受傷階段），10 的存檔不相容
 
 // ===== 地圖尺寸（SPEC 第 3.2 節）=====
 // [舊代碼備查 2026-12-01] 原本 MAP_W = 512、MAP_H = 768（約 2 × 3 公里）。SPEC V2.2 改成微縮世界，地圖縮到約 36%，

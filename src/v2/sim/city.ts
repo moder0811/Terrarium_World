@@ -64,7 +64,9 @@ export function cityDay(st: Static, w: World): boolean {
   // 1. 完工：鷹架拆掉，換成當下年代的樣式與層數
   for (let i = 0; i < sites.length; i++) {
     if (sites[i].use === Use.Landmark) continue;   // 地標不參加改建（有自己的年份，見 LANDMARKS）
-    if (w.renov[i] && w.renov[i] <= w.tick) { w.style[i] = era; w.floors[i] = floorsFor(era, sites[i]); w.renov[i] = 0; changed = true; }
+    // T6：震倒的房子（ruin = 2）重建完工時一併清掉損毀標記，換成當下年代的樣式（重建紅利）
+    // [舊代碼備查 2026-12-02] 原本只換樣式、層數、清鷹架：if (w.renov[i] && w.renov[i] <= w.tick) { w.style[i] = era; w.floors[i] = floorsFor(era, sites[i]); w.renov[i] = 0; changed = true; }
+    if (w.renov[i] && w.renov[i] <= w.tick) { w.style[i] = era; w.floors[i] = floorsFor(era, sites[i]); w.renov[i] = 0; w.ruin[i] = 0; changed = true; }
   }
   // 2. 眷村變公園（1994）：矩形裡的房子拆除，住在裡面的人搬到大安最近的一間還在的住家
   if (year >= PARK_YEAR && !w.parkDone) {

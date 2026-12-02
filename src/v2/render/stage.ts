@@ -18,6 +18,7 @@ import { Landmarks } from './landmarks.ts';
 import { PoliceChase, Vignettes } from './vignettes.ts';
 import { Crowd } from './crowd.ts';
 import { EventView } from './events.ts';
+import { DisasterView } from './disaster.ts';
 import type { Static } from '../sim/world.ts';
 import { NearHouses } from './nearHouses.ts';
 import { People } from './people.ts';
@@ -78,6 +79,9 @@ export class Stage {
   landmarks: Landmarks;
   vignettes: Vignettes;
   events: EventView;
+  disaster: DisasterView;
+  // 鏡頭震動（T6 地震）：從 shakeAt 開始，持續 shakeMs 毫秒，強度 shakePow 公尺，線性衰減
+  private shakeAt = 0; private shakeMs = 0; private shakePow = 0;
   private chase = new PoliceChase();
   private crowd: Crowd;
   hour = 12;                       // 目前遊戲鐘點（夜市開收、居民站位用）
@@ -129,6 +133,8 @@ export class Stage {
     this.scene.add(this.vignettes.group);
     this.events = new EventView(map, town);
     this.scene.add(this.events.group);
+    this.disaster = new DisasterView(map, town);   // T6：救護車、傷者、煙塵
+    this.scene.add(this.disaster.group);
     // 雨絲：鏡頭目標周圍 240 公尺見方內 2,500 條短線，每幀往下掉，掉到底再從上面出現
     const rp = new Float32Array(2500 * 6);
     for (let i = 0; i < 2500; i++) {
@@ -322,7 +328,22 @@ export class Stage {
     this.props.update(this.camera);
     this.near.update(this.controls.target, this.distance());
     this.renderer.info.reset();
+    // 地震時鏡頭晃動：畫之前把鏡頭推離原位，畫完再放回去，不影響鏡頭控制器記住的位置
+    const off = this.shakeOffset();
+    this.camera.position.add(off);
     if (this.tiltK > 0.01) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+    this.camera.position.sub(off);
+  }
+
+  // shake：開始一段鏡頭震動。power 是最大位移（公尺，會乘上鏡頭距離的比例，拉遠時晃動看起來一樣大），ms 是持續毫秒。
+  shake(power: number, ms: number): void { this.shakeAt = performance.now(); this.shakeMs = ms; this.shakePow = power; }
+
+  // shakeOffset：這一幀的晃動位移。用三個不同頻率的 sin 疊起來，看起來不規則；強度隨時間線性衰減到 0。
+  private shakeOffset(): THREE.Vector3 {
+    const t = performance.now() - this.shakeAt;
+    if (t > this.shakeMs) return new THREE.Vector3();
+    const k = (1 - t / this.shakeMs) * this.shakePow * Math.max(0.3, this.distance() / 150), s = t / 1000;
+    return new THREE.Vector3(Math.sin(s * 47) * k, Math.sin(s * 31 + 1) * k * 0.5, Math.sin(s * 39 + 2) * k);
   }
 
   // pickGround：螢幕上的一點對應到地面的哪裡（射線打到地形網格），打不到回傳 null。自學關鍵字：raycasting、NDC。
