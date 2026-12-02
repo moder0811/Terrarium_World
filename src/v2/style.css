@@ -1,7 +1,10 @@
 /* V2 暫用樣式。T2 起換成新聞台風格，每個年代一套（SPEC 第 10.1 節）。 */
 :root { --ink: #f4efe6; --bg: rgba(20, 18, 16, 0.72); --accent: #e0a84f;
   /* 環狀選單（V1 wheel.ts）用到的變數 */
-  --r: 120px; --panel: rgba(20, 18, 16, 0.82); --line: #6b5a44; --brass: #e0b867; --muted: #b9ad99; --font: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  --r: 120px; --panel: rgba(20, 18, 16, 0.82); --line: #6b5a44; --brass: #e0b867; --muted: #b9ad99; --font: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  /* --hud-b：HUD 底邊離畫面頂端的距離，由 main.ts 的 ResizeObserver 依實際高度寫入。
+     桌機 HUD 一行約 52px；手機 HUD 換成三行約 149px。插播、提示、年表都放在它下面 12px，才不會蓋住速度按鈕。 */
+  --hud-b: 52px; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: var(--ink); font: 14px/1.4 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
 #stage { position: fixed; inset: 0; }
@@ -13,7 +16,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color:
 .speeds button, .hud select { background: #2c2824; color: var(--ink); border: 1px solid #554c42; border-radius: 6px; padding: 4px 8px; font: inherit; cursor: pointer; }
 .speeds button[aria-pressed="true"] { background: var(--accent); color: #1a1510; border-color: var(--accent); }
 .perf { position: fixed; left: 12px; bottom: 44px; margin: 0; padding: 8px 10px; background: rgba(0, 0, 0, 0.7); border-radius: 6px; font: 12px/1.5 ui-monospace, Consolas, monospace; color: #b8f5b0; pointer-events: none; }
-.toast { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); padding: 6px 12px; background: var(--bg); border-radius: 6px; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+/* [舊代碼備查 2026-12-02] 原本 .toast、.sheet、.news 都寫死 top: 64px，只對桌機一行的 HUD 成立；
+   手機 HUD 換行後高 149px，插播會蓋住 8×、64×、512× 按鈕。改成 HUD 底邊 + 12px，桌機位置不變（52 + 12 = 64）。 */
+.toast { position: fixed; left: 50%; top: calc(var(--hud-b) + 12px); transform: translateX(-50%); padding: 6px 12px; background: var(--bg); border-radius: 6px; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
 .toast.on { opacity: 1; }
 .hint { position: fixed; right: 12px; bottom: 12px; padding: 4px 10px; background: var(--bg); border-radius: 6px; font-size: 12px; opacity: 0.85; }
 @media (max-width: 640px) { .speeds { margin-left: 0; } .hint { display: none; } }
@@ -36,7 +41,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color:
 .card .why { color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 6px; }
 .card .x { position: absolute; right: 6px; top: 4px; border: 0; background: none; color: var(--ink); font-size: 20px; padding: 0 8px; cursor: pointer; }
 /* 年表與插播（T5） */
-.sheet { position: fixed; top: 64px; right: 12px; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 160px); overflow-y: auto; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; z-index: 22; }
+.sheet { position: fixed; top: calc(var(--hud-b) + 12px); right: 12px; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - var(--hud-b) - 108px); overflow-y: auto; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; z-index: 22; }
 .sheet h2 { margin: 0 0 8px; font-size: 14px; color: var(--brass); }
 .sheet h2 small { color: var(--muted); font-weight: 400; font-size: 11px; }
 .sheet .x { position: absolute; right: 6px; top: 4px; border: 0; background: none; color: var(--ink); font-size: 20px; padding: 0 8px; cursor: pointer; }
@@ -45,6 +50,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color:
 .log li.end { color: var(--muted); padding-left: 14px; }
 .log li a { color: var(--brass); margin-left: 6px; text-decoration: underline; }
 .log li.flash { background: rgba(224, 184, 103, 0.3); }
-.news { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); max-width: calc(100vw - 24px); padding: 6px 10px; background: #8a1f1a; border-radius: 6px; z-index: 26; font-size: 13px; }
+.news { position: fixed; left: 50%; top: calc(var(--hud-b) + 12px); transform: translateX(-50%); max-width: calc(100vw - 24px); padding: 6px 10px; background: #8a1f1a; border-radius: 6px; z-index: 26; font-size: 13px; }
 .news b { background: #fff; color: #8a1f1a; padding: 0 5px; border-radius: 3px; margin-right: 4px; }
 .news button { margin-left: 6px; background: #fff; color: #8a1f1a; border: 0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }

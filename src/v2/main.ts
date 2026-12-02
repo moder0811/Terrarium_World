@@ -10,6 +10,19 @@ import type { RosterEntry, ToMain, ToWorker } from './worker/protocol.ts';
 import { Wheel, type WheelItem } from '../ui/wheel.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// trackHudBottom：把 HUD 底邊的位置寫進 CSS 變數 --hud-b，插播、提示、年表依它往下排（style.css）。
+// 為什麼：手機上 HUD 會換成三行，固定的 top: 64px 會讓插播蓋住速度按鈕。
+// ResizeObserver（尺寸觀察器）在元素大小改變時通知，換行、轉橫向、字型載入後都會重算，不必在每一格畫面裡量。
+// 自學關鍵字：ResizeObserver、CSS custom properties。
+function trackHudBottom(): void {
+  const hud = document.querySelector<HTMLElement>('.hud');
+  if (!hud) return;
+  const apply = () => document.documentElement.style.setProperty('--hud-b', `${Math.ceil(hud.getBoundingClientRect().bottom)}px`);
+  new ResizeObserver(apply).observe(hud);
+  apply();
+}
+trackHudBottom();
 const params = new URLSearchParams(location.search);
 // 開發者模式（SPEC 第 9.5 節）：本機開發自動開；測試部署用 ?dev=1。正式部署時 T6 會關掉 ?dev=1 這個入口。
 const DEV = import.meta.env.DEV || params.get('dev') === '1';
