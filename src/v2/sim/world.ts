@@ -9,7 +9,7 @@ import { generateMap, type TaipeiMap } from './mapgen.ts';
 import { buildGraph, RouteCache, type RoadGraph } from './roads.ts';
 import { buildTown, siteCenter, Use, type Town } from './town.ts';
 import { cityDay, cityInit, yearOf } from './city.ts';
-import { eventsDay, eventsTick, type Chronicle, type StreetEvent } from './events.ts';
+import { eventsDay, eventsTick, type Chronicle, type Plan, type StreetEvent } from './events.ts';
 import { disasterDay, disasterTick, homeOf, hurtStep, type Quake } from './disaster.ts';
 
 // 居民行動（as const 物件代替 enum）
@@ -52,8 +52,9 @@ export interface World {
   siteVer: number;        // 建築狀態每改一次就 +1，Worker 用它判斷要不要把建築狀態送給畫面
   // 街頭事件與年表（T5，events.ts）
   chronicle: Chronicle[]; nextCid: number;
-  plans: { start: number; type: number; site: number }[];
+  plans: Plan[];
   street: StreetEvent[]; streetVer: number;
+  evLog: [number, number, number][];   // 最近幾天排過的事件 [第幾天, 種類, 建築]：冷卻用（2026-12-02）
   // 天災（T6，disaster.ts）：每棟建築的損毀（0 完好、1 震裂、2 倒塌）、最近幾次地震、版本號（有變才送給畫面）
   ruin: number[];
   quakes: Quake[]; disVer: number;
@@ -135,7 +136,7 @@ export function createWorld(seed: number): World {
     }
   });
   const w: World = { version: RULES_VERSION, seed, tick: START_TICK, rng, people, era: 0, ...cityInit(st), parkDone: false, siteVer: 0,
-    chronicle: [], nextCid: 1, plans: [], street: [], streetVer: 0, ruin: st.town.sites.map(() => 0), quakes: [], disVer: 0 };
+    chronicle: [], nextCid: 1, plans: [], street: [], streetVer: 0, evLog: [], ruin: st.town.sites.map(() => 0), quakes: [], disVer: 0 };
   for (const p of people) p.until = START_TICK + ((p.wake - START_TICK + TICKS_PER_DAY) % TICKS_PER_DAY);
   eventsDay(st, w);   // 開局當天也排街頭事件（之後每天 0 點排）
   return w;
@@ -295,7 +296,7 @@ export function hashWorld(w: World): string {
   for (const p of w.people) { mix(p.evt); mix(p.hurt); }
   // T6：損毀與地震紀錄也納入雜湊（重播驗證要能抓到地震造成的差異）
   // [舊代碼備查 2026-12-02] 原本只有 for (const p of w.people) mix(p.evt); 與樣式、層數、鷹架
-  mix(w.disVer); mix(w.quakes.length);
+  mix(w.disVer); mix(w.quakes.length); mix(w.plans.length);
   for (let i = 0; i < w.style.length; i++) { mix(w.style[i]); mix(w.floors[i]); mix(w.renov[i]); mix(w.ruin[i]); }
   for (const p of w.people) { mix(p.x); mix(p.y); mix(p.act); mix(p.at); mix(p.from); mix(p.ri); mix(p.until); mix(p.energy); mix(p.hunger); }
   return (x >>> 0).toString(16).padStart(8, '0');

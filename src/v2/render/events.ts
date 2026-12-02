@@ -4,7 +4,7 @@
 // 進度 p 是事件從開始到結束的比例（0..1），每種事件照 p 排戲：例如扒手 0.15 開跑、0.55 被攔下或逃掉、0.6 警察到場。
 import * as THREE from 'three';
 import { CELL_M } from '../sim/consts.ts';
-import { EVENT_TYPES, type StreetEvent } from '../sim/events.ts';
+import { ALL_TYPES, type StreetEvent } from '../sim/events.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, type Town } from '../sim/town.ts';
 import { SNAP_STRIDE } from '../sim/world.ts';
@@ -58,7 +58,8 @@ export class EventView {
     people.overrides.clear();
     for (const e of this.events) {
       if (tick < e.start || tick > e.end) { const g = this.props.get(e.id); if (g) g.visible = false; continue; }
-      const p = (tick - e.start) / (e.end - e.start), A = this.anchor(e.site), key = EVENT_TYPES[e.type].key;
+      // [舊代碼備查 2026-12-02] key = EVENT_TYPES[e.type].key：生活事件的索引在 10 以後，要查合併後的 ALL_TYPES
+      const p = (tick - e.start) / (e.end - e.start), A = this.anchor(e.site), key = ALL_TYPES[e.type].key;
       const base = ID0 + (e.id % 200) * 40;
       let n = 0;
       const extra = (x: number, z: number, heading: number, clip: Clip, speed = 0) => { const id = base + n++; this.used.add(id); people.extras.set(id, { x, y: heightAt(this.map, x, z), z, heading, clip, speed }); };
@@ -168,6 +169,46 @@ export class EventView {
           this.ensureProps(e, A, g => { g.box(0, 0, 0, 0.06, 3.2, 0.06, '#7a5a3a'); g.box(0.4, 2.2, 0, 0.8, 1.0, 0.05, '#d02a22'); });
           const fl = this.props.get(e.id)!; const [fx, fz] = at(front - 1, 2.8);
           fl.position.set(fx, heightAt(this.map, fx, fz), fz); fl.rotation.y = alongH;
+          break;
+        }
+        default: {   // 生活事件（2026-12-02）：依 stage 套四種通用演法
+          const t = ALL_TYPES[e.type];
+          const grow = Math.min(1, p / 0.3);   // 前三成時間，圍觀的人一個個聚過來
+          if (t.stage === 'search') {
+            // 兩人沿街往反方向來回找（正弦擺動 ±18 公尺），最後兩成回到門口會合
+            const ph = p * Math.PI * 4, sw = p < 0.8 ? Math.sin(ph) * 18 : 0, moving = p < 0.8;
+            const dir = Math.cos(ph) > 0 ? alongH : alongH + Math.PI;
+            const [ax, az] = at(sw, 0.5), [bx, bz] = at(-sw, 1.8);
+            role(0, ax, az, moving ? dir : face(ax, az, bx, bz), moving ? 'walk' : 'talk', moving ? 1.3 : 0);
+            role(1, bx, bz, moving ? dir + Math.PI : face(bx, bz, ax, az), moving ? 'walk' : 'talk', moving ? 1.3 : 0);
+          } else if (t.stage === 'parade') {
+            // 迎娶隊伍：媒人帶頭、新郎在後，8 個親友兩排跟著沿街前進
+            const front = p * 70 - 35;
+            const [mx, mz] = at(front + 2, 2); role(1, mx, mz, alongH, 'walk', 1.2);
+            const [gx, gz] = at(front, 2); role(0, gx, gz, alongH, 'walk', 1.2);
+            for (let i = 0; i < 8; i++) { const [x, z] = at(front - 2 - (i >> 1) * 1.5, 1.3 + (i % 2) * 1.5); extra(x, z, alongH, 'walk', 1.2); }
+          } else if (t.stage === 'show') {
+            // 表演：藝人面向街，觀眾在前方 4–6 公尺排成半圈；壞結局（下大雨）後半段觀眾散掉
+            const [sx, sz] = at(0, 0.5); role(0, sx, sz, Math.atan2(A.fx, A.fz), talkTurn(0));
+            const count = Math.round(2 + grow * 9 * (e.ok || p < 0.6 ? 1 : 0.2));
+            for (let i = 0; i < count; i++) {
+              const ang = (i / Math.max(1, count - 1) - 0.5) * 2.2, r = 4.5 + (i % 2) * 1.3;
+              const x = sx + (A.fx * Math.cos(ang) + A.sx * Math.sin(ang)) * r, z = sz + (A.fz * Math.cos(ang) + A.sz * Math.sin(ang)) * r;
+              extra(x, z, face(x, z, sx, sz), i % 4 === 0 ? 'talk' : 'idle');
+            }
+          } else {
+            // 圍一圈（gather）：主角面對面說話，旁邊的人越聚越多（最多 7 人）
+            const [ax, az] = at(-0.8, 1.2), [bx, bz] = at(0.8, 1.2);
+            if (e.roles.length > 1) { role(0, ax, az, face(ax, az, bx, bz), talkTurn(0)); role(1, bx, bz, face(bx, bz, ax, az), talkTurn(1)); }
+            else { const [cx, cz] = at(0, 1.2); role(0, cx, cz, Math.atan2(A.fx, A.fz), talkTurn(0)); }
+            crowd(A.x + A.fx * 1.2, A.z + A.fz * 1.2, Math.round(grow * 7));
+          }
+          if (t.prop === 'tables') this.ensureProps(e, A, g => {
+            // 辦桌：紅白棚、三張紅桌巾圓桌（方塊近似），棚子搭在門前空地
+            for (let i = 0; i < 3; i++) { const x = -5 + i * 5; g.box(x, 0, 7, 0.3, 0.75, 0.3, '#6a4a2a'); g.box(x, 0.75, 7, 1.8, 0.08, 1.8, '#c8302a'); }
+            for (const [x, z] of [[-8, 4.5], [8, 4.5], [-8, 9.5], [8, 9.5]]) g.box(x, 0, z, 0.12, 3, 0.12, '#d8d8d0');
+            g.box(0, 3, 7, 16.4, 0.08, 5.4, '#e8e4dc'); g.box(0, 3.05, 7, 16.4, 0.06, 1.2, '#c8302a');
+          });
           break;
         }
       }

@@ -19,7 +19,8 @@ import { PoliceChase, Vignettes } from './vignettes.ts';
 import { Crowd } from './crowd.ts';
 import { EventView } from './events.ts';
 import { DisasterView } from './disaster.ts';
-import type { Static } from '../sim/world.ts';
+import { Scenery } from './scenery.ts';
+import { SITE_RUBBLE, type Static } from '../sim/world.ts';
 import { NearHouses } from './nearHouses.ts';
 import { People } from './people.ts';
 import { Props } from './props.ts';
@@ -80,6 +81,7 @@ export class Stage {
   vignettes: Vignettes;
   events: EventView;
   disaster: DisasterView;
+  scenery: Scenery;
   // 鏡頭震動（T6 地震）：從 shakeAt 開始，持續 shakeMs 毫秒，強度 shakePow 公尺，線性衰減
   private shakeAt = 0; private shakeMs = 0; private shakePow = 0;
   private chase = new PoliceChase();
@@ -133,8 +135,11 @@ export class Stage {
     this.scene.add(this.vignettes.group);
     this.events = new EventView(map, town);
     this.scene.add(this.events.group);
-    this.disaster = new DisasterView(map, town);   // T6：救護車、傷者、煙塵
+    this.disaster = new DisasterView(map, town);   // T6：救護車、傷者、煙塵、連鎖災害、夜裡窗光
+    this.disaster.lit = k => this.town.isBuilt(k) && this.town.stateOf(k) !== SITE_RUBBLE;
     this.scene.add(this.disaster.group);
+    this.scenery = new Scenery(map);   // 借景地標：圓山飯店、中正紀念堂
+    this.scene.add(this.scenery.group);
     // 雨絲：鏡頭目標周圍 240 公尺見方內 2,500 條短線，每幀往下掉，掉到底再從上面出現
     const rp = new Float32Array(2500 * 6);
     for (let i = 0; i < 2500; i++) {
@@ -284,6 +289,7 @@ export class Stage {
     const era = eraOfYear(year);
     this.traffic.setEra(era, year);
     this.landmarks.setYear(year);
+    this.scenery.setYear(year);
     if (era !== this.era) { this.era = era; this.people.era = era; }
     const key = eraTerrainKey(year);
     if (key !== this.terrainKey) { this.terrainKey = key; this.terrain.rebuild(eraTerrain(this.map, year)); }

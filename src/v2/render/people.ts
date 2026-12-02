@@ -262,8 +262,13 @@ export class People {
     });
   }
 
+  // 每個人上一幀實際畫在哪（平滑換位用，見 update 的 smooth）
+  private disp = new Map<number, { x: number; z: number }>();
+
   // update：用前後兩張快照內插出現在的位置，再依距離分配到三級。a 是 0..1 的內插比例；interval 是快照間隔（毫秒）。
-  update(prev: Int32Array, cur: Int32Array, a: number, camera: THREE.Camera, camDist: number, interval: number): void {
+  // smooth（1× 以下才開）：目標位置一下跳了幾公尺到 40 公尺內（走到店門口後換成攤前站位、聊天圈換人），
+  // 改成以步行速度走過去，不再瞬移；超過 40 公尺（進出室內、讀檔）照舊直接換位。
+  update(prev: Int32Array, cur: Int32Array, a: number, camera: THREE.Camera, camDist: number, interval: number, smooth = false): void {
     const now = performance.now(), dt = Math.min(0.1, (now - this.last) / 1000); this.last = now;
     const n = cur.length / SNAP_STRIDE;
     const poses = new Map<number, Pose>();
@@ -288,6 +293,8 @@ export class People {
       for (const [k, ps] of this.overrides) poses.set(k, ps);
       for (const [k, ps] of this.extras) poses.set(k, ps);
     }
+    if (smooth) this.smoothPoses(poses, dt);
+    else { this.disp.clear(); for (const [k, ps] of poses) this.disp.set(k, { x: ps.x, z: ps.z }); }
     this.poses = poses;
     // 依距離分級：近景候選依距離排序取前 40，已經在演的人優先保留（演員固定配對，動作不會跳）
     const dist = new Map<number, number>();
@@ -331,6 +338,25 @@ export class People {
     if (this.far.instanceColor) this.far.instanceColor.needsUpdate = true;
     for (const im of this.mid) { im.count = nm; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
     this.nearCount = this.byPerson.size; this.midCount = nm; this.visible = this.byPerson.size + nm + nf;
+  }
+
+  // smoothPoses：把每個人的畫面位置朝目標推進，一幀最多走「步行速度 × dt」。
+  // 原理：一階追蹤加速度上限（rate limiter），目標每張快照才更新一次，畫面位置每幀追一點，看起來就是走過去。
+  // 只換掉 poses 裡的物件，不改原本的 Pose（overrides、extras 是別的模組持有的物件，改了會污染它們的狀態）。
+  // 自學關鍵字：rate limiter、critically damped、lerp toward target。
+  private smoothPoses(poses: Map<number, Pose>, dt: number): void {
+    for (const k of this.disp.keys()) if (!poses.has(k)) this.disp.delete(k);
+    for (const [k, ps] of poses) {
+      const d = this.disp.get(k);
+      if (!d) { this.disp.set(k, { x: ps.x, z: ps.z }); continue; }
+      const dx = ps.x - d.x, dz = ps.z - d.z, dist = Math.hypot(dx, dz);
+      // 原本就在走路的人用自己的速度再加一點餘裕追；原地做事的人以 1.6 公尺／秒走到站位
+      const maxV = ps.speed > 0.2 ? ps.speed * 1.3 + 1 : 1.6, step = maxV * dt;
+      if (dist <= step || dist > 40) { d.x = ps.x; d.z = ps.z; continue; }
+      d.x += dx / dist * step; d.z += dz / dist * step;
+      poses.set(k, { ...ps, x: d.x, z: d.z, y: heightAt(this.map, d.x, d.z) + (ps.y - heightAt(this.map, ps.x, ps.z)),
+        heading: Math.atan2(dx, dz), clip: ps.speed > 4 ? 'run' : 'walk', speed: Math.max(ps.speed, 1.6) });
+    }
   }
 
   // poseOf：某人上一幀畫在哪（跟拍用）；不在畫面上（室內、太遠）回傳 null。

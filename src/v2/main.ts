@@ -29,7 +29,13 @@ const params = new URLSearchParams(location.search);
 // 開發者模式（SPEC 第 9.5 節）：本機開發自動開；測試部署用 ?dev=1。正式部署時 T6 會關掉 ?dev=1 這個入口。
 const DEV = import.meta.env.DEV || params.get('dev') === '1';
 const BASE_TPS = 1.2;   // 1× = 每秒 1.2 tick（沿用 V1）
-const SPEEDS: [string, number][] = [['暫停', 0], ['1×', 1], ['8×', 8], ['64×', 64], ['512×', 512], ['2048×', 2048]];
+// 觀察檔（2026-12-02）：1/12 倍 = 每秒 0.1 tick。模擬裡每 tick 走 16 公尺，畫面上就是每秒 1.6 公尺，接近真人步行，
+// 近景演員播走路而不是跑步。一天約 2 小時，適合盯著街角看人來人往。
+// [舊代碼備查 2026-12-02] const SPEEDS = [['暫停', 0], ['1×', 1], ['8×', 8], ['64×', 64], ['512×', 512], ['2048×', 2048]];
+//   原本最慢的 1× 每秒 19 公尺，人用跑的、像殭屍滑過去；新增觀察檔後，其他檔位的索引都往後移一格，改用 speedIndex() 查。
+const SPEEDS: [string, number][] = [['暫停', 0], ['觀察', 1 / 12], ['1×', 1], ['8×', 8], ['64×', 64], ['512×', 512], ['2048×', 2048]];
+// speedIndex：依標籤找檔位索引（插入新檔位後，寫死的數字索引會指錯檔）。
+const speedIndex = (label: string): number => SPEEDS.findIndex(([l]) => l === label);
 const SEASONS = ['春', '夏', '秋', '冬'];
 // ?hour=12：開發用，把光線固定在某個鐘點（只影響畫面，模擬照常走），截圖驗收時不用等天亮
 const FIXED_HOUR = DEV && params.has('hour') ? Number(params.get('hour')) : -1;
@@ -66,7 +72,11 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
   const msg = e.data;
   if (msg.type === 'snapshot') {
     const now = performance.now();
-    if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
+    // 內插時間：已知速度時直接用「這張快照前進幾個 tick ÷ 每秒幾 tick」，切換速度後第一張就對；
+    // [舊代碼備查 2026-12-02] if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
+    //   只靠實測間隔的移動平均：從 1× 切到觀察檔時要好幾張快照才追上，人會走一下停一下。
+    if (cur && msg.ticksPerSec > 0 && msg.tick > curTick) interval = (msg.tick - curTick) / msg.ticksPerSec * 1000;
+    else if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
     prev = cur ?? msg.people; prevTick = cur ? curTick : msg.tick;
     cur = msg.people; curTick = msg.tick; curAt = now; stepMs = msg.stepMs;
     if (msg.roster) roster = msg.roster;
@@ -81,7 +91,7 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
 send({ type: 'init', seed: Number(params.get('seed') ?? 1) });
 
 // ===== 速度 =====
-let speedIdx = Number(params.get('speed') ?? 3);   // 預設 64×（SPEC 第 4.1 節：放著長的速度）
+let speedIdx = Number(params.get('speed') ?? speedIndex('64×'));   // 預設 64×（SPEC 第 4.1 節：放著長的速度）
 const speedsEl = $('speeds');
 SPEEDS.forEach(([label], k) => {
   const b = document.createElement('button');
@@ -133,7 +143,7 @@ function onQuakes(list: Quake[], tick: number): void {
     // 規模越大，鏡頭拉得越遠（看得到整片災區）、晃得越久越大、地鳴越響。k：規模 4 → 0、規模 9 → 1
     const k = Math.max(0, Math.min(1, (q.mag - 4) / 5));
     stage.lookAt((q.x + 0.5) * CELL_M, (q.y + 0.5) * CELL_M, 120 + k * 380);
-    setSpeed(1);   // 慢下來看災情：1× 時煙塵約 40 秒、救護車約 25 秒後到
+    setSpeed(speedIndex('1×'));   // 慢下來看災情：1× 時煙塵約 40 秒、救護車約 25 秒後到
     // [舊代碼備查 2026-12-02] 原本依遊戲級數：stage.shake(0.6 + q.mag * 0.35, 2500 + q.mag * 700); sfx.rumble(q.mag / 3);
     stage.shake(0.3 + k * 1.8, 1500 + k * 4500);
     sfx.rumble(k); sfx.crashes(q.collapsed.length);
@@ -283,6 +293,19 @@ function addChron(c: Chronicle): void {
     });
     li.append(a);
   }
+  // 後續事件的開頭：「← 前情」指回昨天那件事的收尾（例如撲倒搶匪 → 里長表揚）
+  if (c.after !== undefined) {
+    const a = document.createElement('a');
+    a.textContent = '← 前情';
+    a.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const el = document.getElementById('chron' + c.after);
+      if (!el) { toast('那件事太久以前，已不在年表裡'); return; }
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1400);
+    });
+    li.append(a);
+  }
   li.addEventListener('click', () => { const [x, z] = siteSpot(c.site); intro = null; stage.follow = -1; stage.lookAt(x, z, 70); });
   $('log').prepend(li);
   while ($('log').children.length > 200) $('log').lastElementChild!.remove();
@@ -349,7 +372,7 @@ function runIntro(now: number): void {
   const tod = curTick % TICKS_PER_DAY;
   if (!intro.to && (t < 2.5 || tod < 9 * TICKS_PER_DAY / 24 || tod > 16 * TICKS_PER_DAY / 24)) return;
   if (!intro.to) {
-    setSpeed(1);   // 推近一開始就切到 1×：推近要 3.5 秒，64× 會直接快轉到晚上
+    setSpeed(speedIndex('1×'));   // 推近一開始就切到 1×：推近要 3.5 秒，64× 會直接快轉到晚上
     intro.t0 = now - 2500;
     const spot = busiestSpot(cur);
     const tg = new THREE.Vector3(spot.x, 0, spot.z);
@@ -375,10 +398,12 @@ function frame(now: number): void {
     stage.setTime(FIXED_HOUR >= 0 ? FIXED_HOUR * TICKS_PER_DAY / 24 : prevTick + (curTick - prevTick) * a);
     stage.events.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now);   // 街頭事件的主角與臨時演員（T5）
     stage.disaster.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now); // 地震的傷者、救護車、煙塵（T6，要在 events 之後，才不會被清掉）
-    stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval);
+    stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval, SPEEDS[speedIdx][1] <= 1);
   }
   // 車流與捷運：暫停時停住；快轉時跟著加快，但最多 4 倍（再快只會變成一片殘影）
-  stage.tickFx(Math.min(0.1, dt / 1000), Math.min(4, SPEEDS[speedIdx][1]));
+  // 觀察檔時車流照 1 倍跑（再慢車子會像停著）
+  const sp = SPEEDS[speedIdx][1];
+  stage.tickFx(Math.min(0.1, dt / 1000), sp === 0 ? 0 : Math.min(4, Math.max(1, sp)));
   stage.render();
   if (DEV) perfPanel();
   requestAnimationFrame(frame);

@@ -57,6 +57,17 @@ export class GeoBuilder {
     }
   }
 
+  // hip：四坡屋頂（廡殿頂）。底面 w × d、高 h，屋脊沿 X、長 ridge（0 就是四角錐，中正紀念堂的八角頂用它近似）。
+  // 前後是梯形坡、左右是三角形坡；宮殿式建築的大屋頂都用它疊幾層。
+  hip(cx: number, y0: number, cz: number, w: number, d: number, h: number, ridge: number, color: string): void {
+    const col = this.c.set(color).clone(), dark = col.clone().multiplyScalar(0.8);
+    const x0 = cx - w / 2, x1 = cx + w / 2, z0 = cz - d / 2, z1 = cz + d / 2, y1 = y0 + h, r0 = cx - ridge / 2, r1 = cx + ridge / 2;
+    this.quad([x0, y0, z1], [x1, y0, z1], [r1, y1, cz], [r0, y1, cz], col);    // 前坡
+    this.quad([x1, y0, z0], [x0, y0, z0], [r0, y1, cz], [r1, y1, cz], col);    // 後坡
+    this.tri([x1, y0, z1], [x1, y0, z0], [r1, y1, cz], dark);                   // 右坡
+    this.tri([x0, y0, z0], [x0, y0, z1], [r0, y1, cz], dark);                   // 左坡
+  }
+
   // shed：單坡屋頂，前低後高（街屋一樓騎樓上的雨遮、平房的披水）。
   shed(cx: number, y0: number, cz: number, w: number, hFront: number, hBack: number, d: number, color: string): void {
     const col = this.c.set(color).clone();

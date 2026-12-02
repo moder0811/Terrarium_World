@@ -72,14 +72,17 @@ export interface District {
   cap: number;             // 這個聚落最多幾棟房子（SPEC 第 3.5 節）；離聚落中心近的地塊先蓋
   row?: boolean;           // 街屋列：地塊改成 1 × 3 格、左右緊貼、只朝南北向的街開門（士林老街）
 }
+// [舊代碼備查 2026-12-02] homeShare 原本 大安 40、信義 4、士林 30、天母 6、草山 8、漁村 12：
+//   600 人分散在六區，鏡頭推到哪裡都只有零星幾個人。改成士林 50（夜市、老街、廟口最熱鬧的一區）、大安 26，
+//   人口集中在一兩個聚落，街上才有「擠在一起過日子」的密度；外圍聚落仍留幾戶，不會變成空城。
 export const DISTRICTS: District[] = [
-  { key: 'daan', name: '大安', poly: [[80, 257], [184, 257], [184, 343], [80, 343]], grid: 12, density: 70, lot: 3, floors: [1, 2], homeShare: 40, cap: 80 },
+  { key: 'daan', name: '大安', poly: [[80, 257], [184, 257], [184, 343], [80, 343]], grid: 12, density: 70, lot: 3, floors: [1, 2], homeShare: 26, cap: 80 },
   { key: 'xinyi', name: '信義', poly: [[210, 257], [254, 257], [254, 309], [210, 309]], grid: 17, density: 40, lot: 3, floors: [1, 1], homeShare: 4, cap: 8 },
-  { key: 'shilin', name: '士林', poly: [[109, 189], [173, 186], [175, 216], [111, 218]], grid: 10, density: 90, lot: 2, floors: [1, 2], homeShare: 30, row: true, cap: 70 },
+  { key: 'shilin', name: '士林', poly: [[109, 189], [173, 186], [175, 216], [111, 218]], grid: 10, density: 90, lot: 2, floors: [1, 2], homeShare: 50, row: true, cap: 70 },
   { key: 'tianmu', name: '天母', poly: [[60, 164], [102, 161], [104, 186], [62, 189]], grid: 15, density: 85, lot: 3, floors: [1, 1], homeShare: 6, cap: 15 },
   // 草山：放在陽金公路與仰德大道的交會口，兩條山路都穿過聚落，小巷才接得上路網
-  { key: 'caoshan', name: '草山', poly: [[136, 130], [165, 129], [166, 149], [138, 151]], grid: 10, density: 95, lot: 2, floors: [1, 1], homeShare: 8, cap: 15 },
-  { key: 'village', name: '漁村', poly: [[55, 52], [103, 50], [103, 66], [55, 68]], grid: 8, density: 80, lot: 2, floors: [1, 1], homeShare: 12, cap: 30 },
+  { key: 'caoshan', name: '草山', poly: [[136, 130], [165, 129], [166, 149], [138, 151]], grid: 10, density: 95, lot: 2, floors: [1, 1], homeShare: 6, cap: 15 },
+  { key: 'village', name: '漁村', poly: [[55, 52], [103, 50], [103, 66], [55, 68]], grid: 8, density: 80, lot: 2, floors: [1, 1], homeShare: 8, cap: 30 },
 ];
 
 // 道路：折線 + 寬度（格）。主幹道 5 格（20 公尺）、一般道路 3 格、山路 3 格。

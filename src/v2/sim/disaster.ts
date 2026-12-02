@@ -25,6 +25,14 @@ export interface Quake {
   hurt: number[];          // 受傷的居民編號
   shelter: number;         // 傷者送去的臨時救護站（離震央最近、沒倒的學校或廟口）
   stage: number;           // 0 剛發生；1 傷者已送走；2 開始重建；3 重建完成
+  // 連鎖災害（2026-12-02）：大地震之後接著發生的事。畫面依這些欄位演出，年表在結束時各記一筆。
+  outR: number;            // 停電範圍（格，以震央為圓心）；0 表示沒停電
+  outUntil: number;        // 恢復供電的 tick
+  fires: number[];         // 起火的建築（都是倒塌的房子，瓦斯管線斷裂）
+  fireUntil: number;       // 火勢撲滅的 tick
+  blocked: number[];       // 瓦礫倒到馬路上的建築（門口的路被擋住）
+  clearUntil: number;      // 工程車清完瓦礫的 tick
+  fx: number;              // 已寫年表的連鎖節點（位元：1 火撲滅、2 復電、4 道路清通）
 }
 
 // [舊代碼備查 2026-12-02] 原本各級直接查半徑表。分級後半徑由規模推算（feltRadius）；
@@ -76,6 +84,17 @@ export const RESCUE_H = 4;                      // 傷者在現場等幾個遊�
 export const HURT_DAYS = 1;                     // 在救護站待幾天才回家
 export const FLEE_H = 3;                        // 逃難的人在避難處待幾個遊戲小時
 export const REBUILD_PER_DAY = 6;               // 震災重建每天最多開工幾間（比平常改建的 2 間多，政府優先撥款）
+
+// ===== 連鎖災害（2026-12-02）=====
+// 震央震度達 5 強（50）以上才會停電；停電時數隨規模增加（規模 6 約 9 小時、規模 7 約 19 小時、規模 9 約 39 小時）。
+// 倒塌的房子依年代有機率起火（老房子木造、用桶裝瓦斯，比較容易），一次最多 MAX_FIRES 處，消防隊 FIRE_H 小時內撲滅、不延燒。
+// 倒塌的房子有四成會把瓦礫倒到門口的馬路上，工程車 CLEAR_H 小時清完。
+// 道路阻斷目前只有畫面與年表，居民的路線規劃沒有改變（路網重算的代價較高，留待後續）。
+export const OUTAGE_AT = 50;
+export const FIRE_H = 3, CLEAR_H = 6, MAX_FIRES = 6;
+const FIRE_PCT = [25, 20, 15, 10, 5];               // 倒塌後起火的機率（%），依樣式年代 0–4
+// outageHours：規模 → 停電時數（整數）。
+export function outageHours(m10: number): number { return Math.max(4, Math.min(40, 4 + (m10 - 55))); }
 
 // shelters：可以避難的地點（學校、士林的廟口），扣掉已經倒塌的。
 function shelters(st: Static, w: World): number[] {
@@ -144,11 +163,20 @@ export function triggerQuake(st: Static, w: World, cx: number, cy: number, mag: 
   }
   const where = placeName(st, nearestSite(st, cx, cy));
   const M = (m10 / 10).toFixed(1), maxInt = intLabel(intensityAt(m10, 0));
+  // 連鎖災害：停電、起火、瓦礫擋路（都用雜湊決定，不耗亂數流）
+  const peak = Math.min(70, lerp(m10, I_TABLE));
+  const outR = peak >= OUTAGE_AT ? Math.floor(feltRadius(m10) * 6 / 10) : 0;
+  const fires = collapsed.filter(i => hash2(i, w.tick, 303) % 100 < FIRE_PCT[Math.max(0, Math.min(4, w.style[i]))]).slice(0, MAX_FIRES);
+  const blocked = collapsed.filter(i => hash2(i, w.tick, 304) % 100 < 40);
+  const chain = [fires.length ? `引發 ${fires.length} 處火警` : '', outR ? '附近停電' : '', blocked.length ? `${blocked.length} 處瓦礫倒在馬路上` : ''].filter(Boolean).join('、');
   const harm = collapsed.length || cracked || hurt.length
     ? `倒了 ${collapsed.length} 棟房子、震裂 ${cracked} 棟，${hurt.length} 人受傷` : '房子都沒事，大家只是嚇了一跳';
-  const text = `${timeText(w.tick)}，${where}一帶發生規模 ${M} 地震，震央最大震度 ${maxInt} 級，${harm}` + (fled ? `，${fled} 人跑到空地避難` : '');
+  // [舊代碼備查 2026-12-02] const text = `…${harm}` + (fled ? `，${fled} 人跑到空地避難` : '');（沒有連鎖災害那一句）
+  const text = `${timeText(w.tick)}，${where}一帶發生規模 ${M} 地震，震央最大震度 ${maxInt} 級，${harm}` + (chain ? `，${chain}` : '') + (fled ? `，${fled} 人跑到空地避難` : '');
   const id = addChronicle(w, 'quake', text, -1, hurt.slice(0, 12), shelter >= 0 ? shelter : nearestSite(st, cx, cy));
-  const q: Quake = { id, tick: w.tick, x: cx, y: cy, mag: m10 / 10, maxInt, collapsed, cracked, hurt, shelter, stage: 0 };
+  const q: Quake = { id, tick: w.tick, x: cx, y: cy, mag: m10 / 10, maxInt, collapsed, cracked, hurt, shelter, stage: 0,
+    outR, outUntil: outR ? w.tick + outageHours(m10) * H : 0, fires, fireUntil: fires.length ? w.tick + FIRE_H * H : 0,
+    blocked, clearUntil: blocked.length ? w.tick + CLEAR_H * H : 0, fx: 0 };
   w.quakes.push(q);
   if (w.quakes.length > 8) w.quakes.shift();   // 只留最近 8 次（存檔不會無限長大）
   w.disVer++;
@@ -182,6 +210,20 @@ export function disasterTick(w: World): void {
     if (q.stage === 0 && w.tick >= q.tick + RESCUE_H * H) {
       q.stage = 1; w.disVer++;
       if (q.hurt.length) addChronicle(w, 'quake:rescue', `救護車把 ${q.hurt.length} 位傷者載到臨時救護站，大家輕傷，休息一天就能回家`, q.id, q.hurt.slice(0, 12), q.shelter);
+    }
+    // 連鎖災害的收尾（舊存檔沒有 fx 欄位時當作 0；版本號已換，實際上讀不到舊檔）
+    const fx = q.fx ?? 0;
+    if (q.fires?.length && !(fx & 1) && w.tick >= q.fireUntil) {
+      q.fx = (q.fx ?? 0) | 1; w.disVer++;
+      addChronicle(w, 'quake:fire', `消防隊撲滅了 ${q.fires.length} 處火警，火勢沒有延燒`, -1, [], q.fires[0], q.id);
+    }
+    if (q.outR && !(fx & 2) && w.tick >= q.outUntil) {
+      q.fx = (q.fx ?? 0) | 2; w.disVer++;
+      addChronicle(w, 'quake:power', `台電搶修完成，震央附近停電 ${Math.round((q.outUntil - q.tick) / H)} 小時後恢復供電`, -1, [], q.shelter >= 0 ? q.shelter : q.collapsed[0] ?? 0, q.id);
+    }
+    if (q.blocked?.length && !(fx & 4) && w.tick >= q.clearUntil) {
+      q.fx = (q.fx ?? 0) | 4; w.disVer++;
+      addChronicle(w, 'quake:road', `工程車清走倒在馬路上的瓦礫，${q.blocked.length} 處道路恢復通行`, -1, [], q.blocked[0], q.id);
     }
   }
 }

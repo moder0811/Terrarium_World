@@ -11,6 +11,7 @@ import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, Use, type Site, type Town } from '../sim/town.ts';
 import { addCracks, buildHouse, buildRubble, GeoBuilder, type HouseSpec } from './houseKit.ts';
 import { SITE_CRACKED, SITE_OK, SITE_RUBBLE, SITE_SCAFFOLD } from '../sim/world.ts';
+import { SCENERY_RECTS } from './scenery.ts';
 import { cellX, cellZ } from './terrain.ts';
 
 // 牆面與屋頂配色（1945 年版）
@@ -103,6 +104,7 @@ export class TownView {
     const treeCells: [number, Species][][] = Array.from({ length: nChunks }, () => []);
     for (let y = 0; y < MAP_H; y++) for (let x = 0; x < MAP_W; x++) {
       const i = y * MAP_W + x, l = map.land[i], hv = hash2(x, y, 31) % 100;
+      if (SCENERY_RECTS.some(([x0, y0, x1, y1]) => x >= x0 && x < x1 && y >= y0 && y < y1)) continue;   // 借景地標的範圍不種樹（scenery.ts）
       // 森林每格 22% 機率有一棵樹；草地、城區空地零星幾棵
       if ((l === Land.Forest && hv < 22) || (l === Land.Grass && hv < 3) || (l === Land.Urban && hv < 4)) byTree[((y / CHUNK) | 0) * CHUNKS_X + ((x / CHUNK) | 0)].push(i);
       // 樹木精模比佔位樹大（樹冠 6–12 公尺），森林密度降到 13%；田邊零星種竹叢
@@ -210,6 +212,9 @@ export class TownView {
 
   // floorsOf：某棟建築目前的層數。
   floorsOf(k: number): number { return this.floors[k]; }
+
+  // stateOf：某棟建築目前的狀態（SITE_OK、SITE_SCAFFOLD、SITE_CRACKED、SITE_RUBBLE；夜裡窗光用）。
+  stateOf(k: number): number { return this.scaffold[k]; }
 
   // isBuilt：某棟建築目前有沒有蓋好（攤車、居民站位用）。
   isBuilt(k: number): boolean { return this.style[k] >= 0; }
