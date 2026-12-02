@@ -45,6 +45,18 @@ export class DisasterView {
   onArrive: (() => void) | null = null;        // 救護車到場時（main.ts 播警笛）
   private map: TaipeiMap; private town: Town;
   private quakes: Quake[] = [];
+
+  // outageAt：某個世界座標（公尺）此刻是不是在停電範圍裡，回傳 0..1（S7：停電夜的星空）。
+  // 停電範圍越大（規模越大）越接近 1：半徑 40 格以上算 1。不在任何停電範圍裡回傳 0。
+  outageAt(tick: number, x: number, z: number): number {
+    let best = 0;
+    for (const q of this.quakes) {
+      if (!q.outR || tick < q.tick || tick >= q.outUntil) continue;
+      const dx = x / CELL_M - q.x, dz = z / CELL_M - q.y;
+      if (dx * dx + dz * dz < q.outR * q.outR) best = Math.max(best, Math.min(1, q.outR / 40));
+    }
+    return best;
+  }
   private fronts = new Map<number, Front>();
   private ambs: { mesh: THREE.Group; lights: THREE.Mesh[] }[] = [];
   private dust: THREE.InstancedMesh;
@@ -177,7 +189,8 @@ export class DisasterView {
         if (drive === 0) for (let j = 0; j < 2; j++) {
           const along = (-(list.length - 1) / 2) * 1.3 + (j ? 0.9 : -0.9), px = f.x + f.sx * along + f.fx * 1.1, pz = f.z + f.sz * along + f.fz * 1.1;
           const id = ID0 + ne++; this.used.add(id);
-          people.extras.set(id, { x: px, y: heightAt(this.map, px, pz), z: pz, heading: Math.atan2(-f.fx, -f.fz), clip: j ? 'talk' : 'idle', speed: 0 });
+          // S6：救護員穿救護員制服；其中一位蹲在傷者旁（原本用坐姿代替蹲）
+          people.extras.set(id, { x: px, y: heightAt(this.map, px, pz), z: pz, heading: Math.atan2(-f.fx, -f.fz), clip: j ? 'talk' : 'squat', speed: 0, model: 'medic' });
         }
       }
     }
@@ -223,7 +236,7 @@ export class DisasterView {
             if (drive === 0 && age < end) for (let j = 0; j < 2; j++) {
               const px = f.x + f.fx * 1.5 + f.sx * (j ? 1.2 : -1.2), pz = f.z + f.fz * 1.5 + f.sz * (j ? 1.2 : -1.2);
               const id = ID0 + ne++; this.used.add(id);
-              people.extras.set(id, { x: px, y: heightAt(this.map, px, pz), z: pz, heading: Math.atan2(-f.fx, -f.fz), clip: 'idle', speed: 0 });
+              people.extras.set(id, { x: px, y: heightAt(this.map, px, pz), z: pz, heading: Math.atan2(-f.fx, -f.fz), clip: 'idle', speed: 0, model: 'fire' });   // S6：消防員制服
             }
           }
         }

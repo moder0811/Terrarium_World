@@ -5,11 +5,12 @@
 import * as THREE from 'three';
 import { CELL_M } from '../sim/consts.ts';
 import { ALL_TYPES, type StreetEvent } from '../sim/events.ts';
+import { LANDMARKS, NIGHT_MARKET } from '../sim/layout.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, type Town } from '../sim/town.ts';
-import { SNAP_STRIDE } from '../sim/world.ts';
+import { Act, SNAP_STRIDE } from '../sim/world.ts';
 import { GeoBuilder } from './houseKit.ts';
-import { EXTRA_ID, type People, type Pose } from './people.ts';
+import { EXTRA_ID, type People, type Pose, type ToyKind } from './people.ts';
 import { heightAt } from './terrain.ts';
 import { siteMatrix } from './town.ts';
 
@@ -40,7 +41,12 @@ export class EventView {
     let a = this.anchorCache.get(site);
     if (a) return a;
     const s = this.town.sites[site];
-    if (s.lm !== undefined && (s.x === 128 && s.y === 204)) a = { x: 131 * CELL_M, z: 202 * CELL_M, fx: 0, fz: 1, sx: 1, sz: 0 };
+    // [舊代碼備查 2026-12-02] 原本用寫死的 V2.3 座標認廟：s.x === 128 && s.y === 204，現場在 (131, 202) 格。
+    //   改成看地標的 key，現場是廟正前方的士林大街中線（跟著 layout 走，改地圖不會認不出廟）
+    if (s.lm !== undefined && LANDMARKS[s.lm].key === 'temple') {
+      const [x0, , x1] = LANDMARKS[s.lm].rect;
+      a = { x: (x0 + x1) / 2 * CELL_M, z: (NIGHT_MARKET.y + 0.5) * CELL_M, fx: 0, fz: 1, sx: 1, sz: 0 };
+    }
     else {
       const c = new THREE.Vector3().setFromMatrixPosition(siteMatrix(this.map, s));
       const dirs: Record<number, [number, number]> = { [Face.S]: [0, 1], [Face.N]: [0, -1], [Face.E]: [1, 0], [Face.W]: [-1, 0] };
@@ -62,20 +68,33 @@ export class EventView {
       const p = (tick - e.start) / (e.end - e.start), A = this.anchor(e.site), key = ALL_TYPES[e.type].key;
       const base = ID0 + (e.id % 200) * 40;
       let n = 0;
-      const extra = (x: number, z: number, heading: number, clip: Clip, speed = 0) => { const id = base + n++; this.used.add(id); people.extras.set(id, { x, y: heightAt(this.map, x, z), z, heading, clip, speed }); };
+      // model：臨時演員穿哪一種玩具人物（S6，例如警察）；沒給就依編號輪流用一般居民的模型
+      const extra = (x: number, z: number, heading: number, clip: Clip, speed = 0, model?: ToyKind) => { const id = base + n++; this.used.add(id); people.extras.set(id, { x, y: heightAt(this.map, x, z), z, heading, clip, speed, model }); };
       // 主角到場了（快照裡不是走路中、而且在這棟建築）才接手站位
-      const role = (i: number, x: number, z: number, heading: number, clip: Clip, speed = 0, dy = 0) => {
+      const role = (i: number, x: number, z: number, heading: number, clip: Clip, speed = 0, dy = 0, model?: ToyKind) => {
         const k = e.roles[i];
         if (k === undefined) return;
         const o = k * SNAP_STRIDE;
         if (cur[o + 3] === 1 || cur[o + 4] !== e.site) return;
-        people.overrides.set(k, { x, y: heightAt(this.map, x, z) + dy, z, heading, clip, speed });
+        people.overrides.set(k, { x, y: heightAt(this.map, x, z) + dy, z, heading, clip, speed, model });
       };
       const at = (along: number, out: number) => [A.x + A.sx * along + A.fx * out, A.z + A.sz * along + A.fz * out] as const;
       const face = (fromX: number, fromZ: number, toX: number, toZ: number) => Math.atan2(toX - fromX, toZ - fromZ);
       const alongH = Math.atan2(A.sx, A.sz);                      // 沿街前進的方向
       const talkTurn = (i: number) => (Math.floor(now / 2500) + i) % 2 === 0 ? 'talk' : 'idle';
-      const crowd = (cx: number, cz: number, count: number) => {
+      // 真正的圍觀居民（S5，SPEC V2.4 第 8.5 節）：快照裡在這個現場「圍觀」、已經走到的人，站成半徑 5.5 公尺的一圈面向現場，
+      // 輪流有人說話；這幾位會從下面臨時演員的人數裡扣掉（不夠的才用臨時演員補）
+      let spare = 0;
+      for (let o = 0, k = 0; o < cur.length; o += SNAP_STRIDE, k++) {
+        if (cur[o + 2] !== Act.Watch || cur[o + 4] !== e.site || cur[o + 3] === 1) continue;
+        const a = spare * 0.7 + e.id, x = A.x + Math.sin(a) * 5.5, z = A.z + Math.cos(a) * 5.5;
+        people.overrides.set(k, { x, y: heightAt(this.map, x, z), z, heading: face(x, z, A.x, A.z), clip: (Math.floor(now / 3000) + spare) % 4 === 0 ? 'talk' : 'idle', speed: 0 });
+        spare++;
+      }
+      // [舊代碼備查 2026-12-02] 原本 crowd 一律畫 count 個臨時演員；S5 先扣掉真正圍觀的居民
+      const crowd = (cx: number, cz: number, want: number) => {
+        const count = Math.max(0, want - spare);
+        spare = Math.max(0, spare - want);
         for (let i = 0; i < count; i++) {
           const a = i / count * Math.PI * 2 + e.id, x = cx + Math.sin(a) * 3.6, z = cz + Math.cos(a) * 3.6;
           extra(x, z, face(x, z, cx, cz), i % 3 === 0 ? 'talk' : 'idle');
@@ -86,8 +105,8 @@ export class EventView {
         const q = Math.min(1, Math.max(0, (p - from) / 0.15));
         if (p < from) return;
         const [sx, sz] = [tx + A.sx * 25 * (1 - q), tz + A.sz * 25 * (1 - q)];
-        extra(sx, sz, q < 1 ? alongH + Math.PI : face(sx, sz, A.x, A.z), q < 1 ? 'walk' : 'talk', q < 1 ? 1.4 : 0);
-        extra(sx + A.fx * 1.2, sz + A.fz * 1.2, q < 1 ? alongH + Math.PI : face(sx, sz, A.x, A.z), q < 1 ? 'walk' : 'idle', q < 1 ? 1.4 : 0);
+        extra(sx, sz, q < 1 ? alongH + Math.PI : face(sx, sz, A.x, A.z), q < 1 ? 'walk' : 'talk', q < 1 ? 1.4 : 0, 'police');
+        extra(sx + A.fx * 1.2, sz + A.fz * 1.2, q < 1 ? alongH + Math.PI : face(sx, sz, A.x, A.z), q < 1 ? 'walk' : 'idle', q < 1 ? 1.4 : 0, 'police');
       };
       switch (key) {
         case 'vendor': {   // 攤販推車跑走（0–0.3）、躲著（0.3–0.7）、走回來（0.7–1）；警察走過現場
@@ -185,7 +204,9 @@ export class EventView {
             // 迎娶隊伍：媒人帶頭、新郎在後，8 個親友兩排跟著沿街前進
             const front = p * 70 - 35;
             const [mx, mz] = at(front + 2, 2); role(1, mx, mz, alongH, 'walk', 1.2);
-            const [gx, gz] = at(front, 2); role(0, gx, gz, alongH, 'walk', 1.2);
+            // S6：新郎穿西裝、旁邊多一位穿白紗的新娘（臨時演員）
+            const [gx, gz] = at(front, 2); role(0, gx, gz, alongH, 'walk', 1.2, 0, 'groom');
+            const [bx2, bz2] = at(front, 3.1); extra(bx2, bz2, alongH, 'walk', 1.2, 'bride');
             for (let i = 0; i < 8; i++) { const [x, z] = at(front - 2 - (i >> 1) * 1.5, 1.3 + (i % 2) * 1.5); extra(x, z, alongH, 'walk', 1.2); }
           } else if (t.stage === 'show') {
             // 表演：藝人面向街，觀眾在前方 4–6 公尺排成半圈；壞結局（下大雨）後半段觀眾散掉

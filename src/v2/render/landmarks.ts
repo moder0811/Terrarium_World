@@ -5,7 +5,7 @@
 // 比喻：娃娃屋。平常看到的是屋頂，想看裡面就把屋頂掀開。
 import * as THREE from 'three';
 import { CELL_M } from '../sim/consts.ts';
-import { LANDMARKS, type Landmark } from '../sim/layout.ts';
+import { LANDMARKS, NIGHT_MARKET, NTU_AVENUE, type Landmark } from '../sim/layout.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { GeoBuilder } from './houseKit.ts';
 import { heightAt } from './terrain.ts';
@@ -40,6 +40,13 @@ function glowTexture(): THREE.Texture {
   return t;
 }
 
+// Cow：一頭牛的狀態（畫面層自己動，不進模擬）。clip 對應模型的動作（walk、idle、graze），speed 是公尺／秒（決定走路動作的快慢）。
+type Area = [number, number, number, number];   // 能走的範圍：x0, z0, x1, z1（公尺）
+export interface Cow { key: string; kind: 'cow' | 'buffalo'; x: number; z: number; h: number; tx: number; tz: number; wait: number; clip: 'walk' | 'idle' | 'graze'; speed: number; area: Area; box: THREE.Mesh }
+
+// 101 完工後塔尖頂端離地多高（公尺）：底座 40 + 8 節 × 15 + 頂樓 16 + 塔尖 40。玻璃球要罩得住它（tests/v2-globe.test.ts）
+export const TOWER101_TOP_M = 40 + 8 * 15 + 16 + 40;
+
 export class Landmarks {
   group = new THREE.Group();
   private map: TaipeiMap;
@@ -51,8 +58,14 @@ export class Landmarks {
   private marketEra = -1;
   private steam: THREE.Points;                // 小油坑的硫磺煙
   private steamBase: Float32Array;
-  private buffalo: { m: THREE.Object3D; tx: number; tz: number }[] = [];
-  private qtgRect: [number, number, number, number];
+  // [舊代碼備查 2026-12-02] 原本 private buffalo: { m; tx; tz }[] 與 qtgRect：擎天崗的水牛是方塊，一直走、不會停下來吃草
+  // herd：擎天崗的水牛與山腳小牧場的黃牛。這裡只算每頭牛在哪、在做什麼；有模型時交給 People 畫成會動的牛（見 stage.ts），
+  //   模型還沒載入或載入失敗時，畫方塊牛（box）當備用。
+  herd: Cow[] = [];
+  // 牧場主人：白天在牛舍和水槽之間來回挑草料（stage.ts 把他放進 people.extras）
+  ranchHand = { x: 0, z: 0, heading: 0, clip: 'idle' as 'idle' | 'carry', show: false };
+  private ranchPath: [THREE.Vector3, THREE.Vector3] = [new THREE.Vector3(), new THREE.Vector3()];
+  private boxCows = true;
   private glow = glowTexture();
   private t = 0;
   // 夜市燈泡的光暈與攤位：用 InstancedMesh，數量依年代
@@ -65,8 +78,8 @@ export class Landmarks {
     this.buildTemple(L('temple'));
     this.buildNtu(L('ntu'));
     this.buildBeach(L('beach'));
-    this.qtgRect = L('qingtiangang').rect;
     this.buildQingtiangang(L('qingtiangang'));
+    this.buildRanch(L('ranch'));
     const [steam, base] = this.buildXiaoyoukeng(L('xiaoyoukeng'));
     this.steam = steam; this.steamBase = base;
     this.group.add(this.tower, this.market);
@@ -131,11 +144,14 @@ export class Landmarks {
     this.market.visible = open;
     if (era === this.marketEra) return;
     this.marketEra = era;
-    const n = Math.min(48, 14 + era * 8);
+    // 攤位沿士林大街兩側，每 2 格一對；街多長就擺多少（最多 48 攤）
+    // [舊代碼備查 2026-12-02] 原本 x = (112 + (k >> 1) * 2) 格、z = (202 ± 2.6) 格：V2.3 的街寬 5 格，攤位離中線 10.4 公尺；
+    //   V2.4 士林大街寬 3 格（12 公尺），攤位改成離中線 4.8 公尺，不然會擺進街屋裡
+    const M = NIGHT_MARKET, n = Math.min(48, (M.x1 - M.x0 - 1) & ~1, 14 + era * 8);
     const colors = ['#e05a4a', '#f2c14e', '#4a90d9', '#ffffff', '#5ab06a', '#e07ab0'];
     const m4 = new THREE.Matrix4(), col = new THREE.Color();
     for (let k = 0; k < n; k++) {
-      const side = k % 2 ? 1 : -1, x = (112 + (k >> 1) * 2) * CELL_M, z = (202 + side * 2.6) * CELL_M;
+      const side = k % 2 ? 1 : -1, x = (M.x0 + 1 + (k >> 1) * 2) * CELL_M, z = (M.y + 0.5) * CELL_M + side * 4.8;
       const y = heightAt(this.map, x, z);
       m4.makeRotationY(side > 0 ? Math.PI : 0).setPosition(x, y, z);
       this.stallMesh.setMatrixAt(k, m4);
@@ -208,7 +224,8 @@ export class Landmarks {
   // ===== 台大：椰林大道兩側的大王椰子、傅鐘（小亭子）、大道盡頭的圖書館（剖面看得到看書的人）、文學院 =====
   private buildNtu(lm: Landmark): void {
     const [x0, , x1] = lm.rect;
-    const zRoad = 364 * CELL_M + CELL_M / 2;
+    // [舊代碼備查 2026-12-02] 原本 zRoad = 364 * CELL_M + CELL_M / 2、椰子樹從 x = 82 格種起（寫死 V2.3 的座標）
+    const zRoad = NTU_AVENUE.y * CELL_M + CELL_M / 2;
     // 大王椰子：灰白細長樹幹 + 8 片下垂的葉片
     const palm = new GeoBuilder();
     palm.box(0, 0, 0, 0.45, 14, 0.45, '#cfc9bd');
@@ -219,7 +236,7 @@ export class Landmarks {
     }
     const palmGeo = palm.build();
     const xs: number[] = [];
-    for (let x = 82; x < x1; x += 2) xs.push(x * CELL_M + 2);
+    for (let x = NTU_AVENUE.x0 + 2; x < x1; x += 2) xs.push(x * CELL_M + 2);
     const palms = new THREE.InstancedMesh(palmGeo, this.body, xs.length * 2);
     const m4 = new THREE.Matrix4();
     xs.forEach((x, k) => {
@@ -291,17 +308,85 @@ export class Landmarks {
     cow.box(0, 1.35, 1.35, 1.3, 0.1, 0.12, '#cfc6b0');            // 牛角
     for (const [x, z] of [[-0.35, -0.75], [0.35, -0.75], [-0.35, 0.75], [0.35, 0.75]]) cow.box(x, 0, z, 0.2, 0.75, 0.2, '#2e2a26');
     const cowGeo = cow.build();
+    // [舊代碼備查 2026-12-02] 原本每頭 new THREE.Mesh 後 push 到 this.buffalo（只有方塊）；改成放進 herd，有模型時畫成水牛
+    const area: Area = [(x0 + 1) * CELL_M, (y0 + 1) * CELL_M, (x1 - 1) * CELL_M, (y1 - 1) * CELL_M];
     for (let k = 0; k < 7; k++) {
-      const m = new THREE.Mesh(cowGeo, this.body); m.castShadow = true;
       const x = (x0 + 2 + (k * 2.3) % (x1 - x0 - 4)) * CELL_M, z = (y0 + 2 + (k * 1.7) % (y1 - y0 - 4)) * CELL_M;
-      m.position.set(x, heightAt(this.map, x, z), z);
-      this.buffalo.push({ m, tx: x, tz: z }); this.group.add(m);
+      this.addCow('buffalo', x, z, area, cowGeo, k);
     }
     const p = new GeoBuilder(), px = (x0 + 3) * CELL_M, pz = (y1 - 2) * CELL_M;
     p.box(0, -0.3, 0, 5, 0.5, 5, '#9a948a');
     for (const [x, z] of [[-2, -2], [2, -2], [-2, 2], [2, 2]]) p.box(x, 0.2, z, 0.3, 2.8, 0.3, '#7a5a3a');
     p.gable(0, 3.0, 0, 6, 1.6, 6, '#4a4442', true);
     this.group.add(meshOf(p, this.body, new THREE.Vector3(px, heightAt(this.map, px, pz), pz)));
+  }
+
+  // addCow：登記一頭牛（kind 決定模型；area 是牠能走的範圍；box 是沒有模型時的方塊牛）。
+  private addCow(kind: Cow['kind'], x: number, z: number, area: Area, boxGeo: THREE.BufferGeometry, k: number): void {
+    const box = new THREE.Mesh(boxGeo, this.body); box.castShadow = true;
+    box.position.set(x, heightAt(this.map, x, z), z);
+    this.group.add(box);
+    // 一開始錯開：有的在吃草、有的在走，等待時間也不一樣，才不會整群同時動
+    this.herd.push({ key: `${kind}${k}`, kind, x, z, h: k * 1.3, tx: x, tz: z, wait: 2 + (k * 3.7) % 9, clip: 'graze', speed: 0, area, box });
+  }
+
+  // ===== 山腳小牧場（2026-12-02 縮小山以後加）：木頭圍欄、牛舍、水槽、草捆，五頭黃牛在裡面吃草走動 =====
+  // 圍欄沿著地標範圍內縮 0.5 公尺一圈，南邊中間留門；牛舍在北邊，牛只在南邊的草地上走。
+  private buildRanch(lm: Landmark): void {
+    const [x0, y0, x1, y1] = lm.rect;
+    const X0 = x0 * CELL_M + 0.5, X1 = x1 * CELL_M - 0.5, Z0 = y0 * CELL_M + 0.5, Z1 = y1 * CELL_M - 0.5;
+    const wood = '#8a6a48', dark = '#6a4a2a';
+    // 圍欄：每 2 公尺一根木樁、兩道橫木。圍欄用世界座標畫（地形高低跟著每根樁走），所以 GeoBuilder 不設轉換
+    const f = new GeoBuilder();
+    const rail = (ax: number, az: number, bx: number, bz: number) => {
+      const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len / 2));
+      for (let i = 0; i <= n; i++) {
+        const x = ax + (bx - ax) * i / n, z = az + (bz - az) * i / n, y = heightAt(this.map, x, z);
+        f.box(x, y - 0.2, z, 0.14, 1.5, 0.14, dark);
+        if (i === n) break;
+        // 橫木：兩根樁之間一段（中點、長度、方向依這段是東西向還是南北向）
+        const mx = x + (bx - ax) / n / 2, mz = z + (bz - az) / n / 2, my = heightAt(this.map, mx, mz), seg = len / n;
+        const alongX = Math.abs(bx - ax) > Math.abs(bz - az);
+        for (const hy of [0.55, 1.05]) f.box(mx, my + hy, mz, alongX ? seg : 0.08, 0.1, alongX ? 0.08 : seg, wood);
+      }
+    };
+    const gateL = (X0 + X1) / 2 - 1.5, gateR = (X0 + X1) / 2 + 1.5;   // 南邊的門（3 公尺寬，不畫圍欄）
+    rail(X0, Z0, X1, Z0); rail(X0, Z0, X0, Z1); rail(X1, Z0, X1, Z1);
+    rail(X0, Z1, gateL, Z1); rail(gateR, Z1, X1, Z1);
+    const fence = new THREE.Mesh(f.build(), this.body); fence.castShadow = true; fence.receiveShadow = true;
+    this.group.add(fence);
+    // 牛舍：靠北邊圍欄，8 × 4 公尺，南面敞開（三面牆 + 鐵皮斜屋頂），裡面有草料槽
+    const sx = X0 + 6, sz = Z0 + 2.4, shed = new GeoBuilder();
+    shed.box(0, -0.3, 0, 8.4, 0.4, 4.4, '#9a948a');                           // 水泥地
+    shed.box(0, 0, -2.0, 8.0, 2.6, 0.2, '#b8a888');                           // 後牆
+    for (const x of [-3.9, 3.9]) shed.box(x, 0, 0, 0.2, 2.6, 4.0, '#b8a888');  // 兩面側牆
+    for (const x of [-1.3, 1.3]) shed.box(x, 0, 1.9, 0.18, 2.6, 0.18, dark);  // 前面的柱子
+    shed.shed(0, 2.6, 0, 8.8, 0.3, 0.9, 4.8, '#7a8a8e');                       // 鐵皮斜屋頂（前低後高）
+    shed.box(0, 0, -1.3, 6.0, 0.6, 0.7, '#6a5a48');                            // 草料槽
+    shed.box(0, 0.6, -1.3, 5.8, 0.12, 0.5, '#c8b060');                         // 槽裡的乾草
+    for (const x of [3.0, 3.4]) shed.box(x, 0, 1.6, 0.34, 0.55, 0.34, '#c8ccd0');   // 牛奶桶
+    this.group.add(meshOf(shed, this.body, new THREE.Vector3(sx, heightAt(this.map, sx, sz), sz)));
+    // 水槽與草捆（圍欄裡、牛舍東邊）
+    const tx = X1 - 4, tz = Z0 + 3, yard = new GeoBuilder();
+    yard.box(0, 0, 0, 3.0, 0.6, 0.9, '#8d877c'); yard.box(0, 0.45, 0, 2.7, 0.1, 0.65, '#6a9ab0');
+    for (const [x, z] of [[-1.5, 3.2], [-0.3, 3.4], [-0.9, 3.3]]) yard.box(x, z === 3.3 ? 0.7 : 0, z, 1.1, 0.7, 0.8, '#d0b868');
+    this.group.add(meshOf(yard, this.body, new THREE.Vector3(tx, heightAt(this.map, tx, tz), tz)));
+    // 牛主人挑草料的路線：草捆 → 水槽旁
+    this.ranchPath = [new THREE.Vector3(tx - 1, 0, tz + 4.5), new THREE.Vector3(sx + 2, 0, sz + 3)];
+    // 黃牛：方塊備用模型換成黃褐色
+    const cow = new GeoBuilder();
+    cow.box(0, 0.6, 0, 0.8, 0.75, 1.7, '#b07040');
+    cow.box(0, 0.85, 1.1, 0.5, 0.45, 0.6, '#a86838');
+    for (const [x, z] of [[-0.28, -0.6], [0.28, -0.6], [-0.28, 0.6], [0.28, 0.6]]) cow.box(x, 0, z, 0.16, 0.65, 0.16, '#8a5530');
+    const geo = cow.build();
+    const area: Area = [X0 + 1.5, Z0 + 6, X1 - 1.5, Z1 - 1.5];
+    for (let k = 0; k < 5; k++) this.addCow('cow', area[0] + 2 + (k * 4.3) % (area[2] - area[0] - 4), area[1] + 1 + (k * 2.9) % (area[3] - area[1] - 2), area, geo, k);
+  }
+
+  // useModels：People 有牛的模型以後就收起方塊牛（stage.ts 載入模型後呼叫）。
+  useModels(on: boolean): void {
+    this.boxCows = !on;
+    for (const c of this.herd) c.box.visible = this.boxCows;
   }
 
   // ===== 小油坑：黃白色的硫磺岩、木棧道觀景台、從 5 個噴氣孔冒出的白煙（粒子） =====
@@ -351,15 +436,39 @@ export class Landmarks {
       arr[i * 3 + 2] = this.steamBase[b + 2] + Math.cos(i * 3.7) * drift;
     }
     a.needsUpdate = true;
-    // 水牛：每頭朝自己的目標慢慢走（每秒 0.4 公尺），到了就在草原範圍內換一個新目標
-    const [x0, y0, x1, y1] = this.qtgRect;
-    for (const b of this.buffalo) {
-      const dx = b.tx - b.m.position.x, dz = b.tz - b.m.position.z, d = Math.hypot(dx, dz);
-      if (d < 0.5) { b.tx = (x0 + 1 + Math.random() * (x1 - x0 - 2)) * CELL_M; b.tz = (y0 + 1 + Math.random() * (y1 - y0 - 2)) * CELL_M; continue; }
-      const step = Math.min(d, 0.4 * dt);
-      b.m.position.x += dx / d * step; b.m.position.z += dz / d * step;
-      b.m.position.y = heightAt(this.map, b.m.position.x, b.m.position.z);
-      b.m.rotation.y = Math.atan2(dx, dz);
+    // [舊代碼備查 2026-12-02] 原本水牛一直走（每秒 0.4 公尺），到了目標馬上換下一個，從不停下來
+    // 牛群：吃草（graze）一段時間 → 走到範圍內的新地點（每秒 0.5 公尺，起步、停下時轉頭）→ 再吃草；偶爾抬頭站著（idle）
+    for (const c of this.herd) {
+      if (c.wait > 0) {
+        c.wait -= dt; c.speed = 0;
+        if (c.wait <= 0) {
+          const [ax, az, bx, bz] = c.area;
+          c.tx = ax + Math.random() * (bx - ax); c.tz = az + Math.random() * (bz - az);
+        }
+      } else {
+        const dx = c.tx - c.x, dz = c.tz - c.z, d = Math.hypot(dx, dz);
+        if (d < 0.3) { c.wait = 6 + Math.random() * 14; c.clip = Math.random() < 0.75 ? 'graze' : 'idle'; c.speed = 0; }
+        else {
+          // 轉向：每秒最多轉 1 弧度，不會瞬間掉頭
+          const want = Math.atan2(dx, dz), diff = Math.atan2(Math.sin(want - c.h), Math.cos(want - c.h));
+          c.h += Math.max(-dt, Math.min(dt, diff));
+          const step = Math.abs(diff) > 0.8 ? 0 : Math.min(d, 0.5 * dt);   // 還沒轉過來先原地轉
+          c.x += Math.sin(c.h) * step; c.z += Math.cos(c.h) * step;
+          c.clip = 'walk'; c.speed = step / Math.max(dt, 1e-3);
+        }
+      }
+      if (this.boxCows) { c.box.position.set(c.x, heightAt(this.map, c.x, c.z), c.z); c.box.rotation.y = c.h; }
+    }
+    // 牧場主人：早上 6 點到傍晚 5 點，在草捆和牛舍之間來回挑草料（單程約 12 秒，到了站 4 秒）
+    const work = hour >= 6 && hour < 17, [pa, pb] = this.ranchPath, cyc = (this.t % 32) / 32;
+    this.ranchHand.show = work;
+    if (work) {
+      // 0–0.375 去程、0.375–0.5 在牛舍放下、0.5–0.875 回程、0.875–1 在草捆拿草
+      const go = cyc < 0.375, back = cyc >= 0.5 && cyc < 0.875;
+      const u = go ? cyc / 0.375 : back ? 1 - (cyc - 0.5) / 0.375 : cyc < 0.5 ? 1 : 0;
+      this.ranchHand.x = pa.x + (pb.x - pa.x) * u; this.ranchHand.z = pa.z + (pb.z - pa.z) * u;
+      this.ranchHand.heading = Math.atan2(pb.x - pa.x, pb.z - pa.z) + (back ? Math.PI : 0);
+      this.ranchHand.clip = go || back ? 'carry' : 'idle';
     }
   }
 }

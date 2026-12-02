@@ -8,6 +8,11 @@
 //   下田：在田裡上班的人散開彎腰揮鋤（hoe），手上有鋤頭。
 // [舊代碼備查 2026-12-01] T1.5 版本：近景演員每幀依距離重新分配（同一個演員可能下一幀換人，動作會跳），只有 walk／run，
 // 停下來的人一律在室內不畫。T1.7 改成演員固定跟著同一個人，並依情境擺站位、播動作。
+// 移動呈現（SPEC V2.4 第 12.2.1 節，S2）：
+//   - 交通工具：一趟路的直線距離超過 100 公尺，畫成騎車的方塊模型（戰後腳踏車、起飛偉士牌、繁華以後機車），不畫走路的人。
+//   - 起步停步：1× 與暫停時，出發先轉身、0.5 秒加速；到達前 0.5 秒減速（easeMoves）。
+//   - 平滑換位只在觀察檔（smoothPoses）。
+//   - 走路的人只播走路動作，只有避難的人跑。
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -17,7 +22,7 @@ import { CELL_M, FP } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, Use, type Town } from '../sim/town.ts';
 import { Act, Role, SNAP_STRIDE } from '../sim/world.ts';
-import { LANDMARKS } from '../sim/layout.ts';
+import { LANDMARKS, NIGHT_MARKET, NTU_AVENUE } from '../sim/layout.ts';
 import { lmCenter } from './landmarks.ts';
 import { heightAt } from './terrain.ts';
 import { siteMatrix } from './town.ts';
@@ -26,12 +31,68 @@ export const EXTRA_ID = 100000;   // 臨時演員的編號起點
 const SHOW_M = 1400;       // 鏡頭離目標超過這個距離就不畫居民
 // [舊代碼備查 2026-12-01] NEAR_MAX 原本 40（SPEC 上限）：每個精模 11 個部位，40 人加上陰影約 900 次 draw call，1080p 每幀 27.9 ms，
 // 降到 24 人，並且只有 50 公尺內的演員畫陰影（SHADOW_M）。
-const NEAR_M = 120, NEAR_MAX = 24, MID_M = 450, SHADOW_M = 50;
+// S6：近景上限可用網址參數 ?near= 調整（效能測試用），預設值見下方 NEAR_DEFAULT
+// [舊代碼備查 2026-12-02] S6 之前是 24（寫實人物每人 11 個網格、2.4 MB）。玩具人物每人 7–10 個網格、中景換成約 800 面的簡模後，
+//   1080p 白天士林近景 40 人 + 中景約 670 人：暖機後每幀中位數 10–11 ms、95 百分位 15–19 ms（內建瀏覽器、手動驅動畫面、每幀 gl.finish），
+//   達到 SPEC 第 12.5 節「中畫質 ≥ 40 FPS」，所以回到 SPEC 原本的 40 人。
+const NEAR_DEFAULT = 40;
+const NEAR_MAX = Math.max(1, Math.min(80, Number(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('near') : '') || NEAR_DEFAULT));
+const NEAR_M = 120, MID_M = 450, SHADOW_M = 50;
 const ACT_COLOR: Record<number, string> = {
   [Act.Idle]: '#c9c2b0', [Act.Sleep]: '#8a8fa3', [Act.Eat]: '#d1a36a', [Act.Work]: '#5f6f86', [Act.Leisure]: '#b5654a',
+  [Act.Chore]: '#8fae7a',
 };
-type Clip = 'walk' | 'run' | 'idle' | 'talk' | 'hoe' | 'sit';
-const CLIPS: Clip[] = ['walk', 'run', 'idle', 'talk', 'hoe', 'sit'];
+// [舊代碼備查 2026-12-02] 原本只有 'walk' | 'run' | 'idle' | 'talk' | 'hoe' | 'sit'；S6 玩具人物加 8 段（S4 短程活動與騎車）
+type Clip = 'walk' | 'run' | 'idle' | 'talk' | 'hoe' | 'sit' | 'sweep' | 'laundry' | 'carry' | 'squat' | 'walk_dog' | 'walk_kid' | 'ride' | 'scooter';
+const CLIPS: Clip[] = ['walk', 'run', 'idle', 'talk', 'hoe', 'sit', 'sweep', 'laundry', 'carry', 'squat', 'walk_dog', 'walk_kid', 'ride', 'scooter'];
+// 走路類的動作：起步停步、平滑換位時保留原本的動作，不改回 walk（牽狗、挑擔的人停下來才換成站著）
+const WALK_LIKE = new Set<Clip>(['walk', 'carry', 'walk_dog', 'walk_kid']);
+// 玩具風人物（S6，art/blender/toy_people.py）：12 種身分，human.man 是動作庫（帶全部動作），其他只有外型
+export const TOY_CAST = ['man', 'woman', 'child', 'student', 'elder', 'grandma', 'vendor', 'police', 'fire', 'medic', 'groom', 'bride'] as const;
+export type ToyKind = (typeof TOY_CAST)[number];
+const CIVIL: ToyKind[] = ['man', 'woman', 'man', 'woman', 'elder', 'grandma', 'child', 'student'];   // 臨時演員沒指定身分時依編號輪流
+// 女性的名字（sim/world.ts 的 GIVEN 裡的女性名）：決定居民用男性或女性模型，和年表、居民卡片上的名字一致
+const FEMALE_NAMES = ['秀英', '美玉', '阿嬌', '月娥', '淑貞', '玉蘭', '麗珠', '寶珠', '素梅', '碧霞', '阿滿'];
+export function isFemaleName(name: string): boolean { return FEMALE_NAMES.some(g => name.endsWith(g)); }
+// 移動模式：raw 直接照快照內插畫（8× 以上）；ease 起步停步過渡（1×、暫停）；smooth 平滑換位（觀察檔）
+export type MoveMode = 'raw' | 'ease' | 'smooth';
+const RIDE_M = 100;       // 一趟路直線距離超過這個（約 25 格）就騎車（SPEC V2.4 第 12.2.1 節）
+const EASE_S = 0.5;       // 起步加速、到站減速各花幾秒
+const TURN_RATE = 8;      // 轉身速度（弧度／秒）：轉 180° 約 0.4 秒
+const SNAP_M = 40;        // 畫面位置落後目標超過這個距離就直接換位（進出室內、讀檔、事件把人拉走）
+
+// 交通工具的顏色，依年代（戰後腳踏車多半黑色；起飛偉士牌粉彩色；之後機車五顏六色）
+const RIDE_COLOR: string[][] = [
+  ['#2b2b2b', '#3b3226', '#2f3a2f'],
+  ['#9fc5b0', '#e8d8a8', '#c94c4c', '#7fa7c9'],
+  ['#d23c3c', '#eeeeee', '#333333', '#2a62b0', '#f0c040'],
+  ['#d23c3c', '#eeeeee', '#333333', '#2a62b0', '#9a9a9a'],
+  ['#ffffff', '#333333', '#2ecc71', '#2a62b0', '#e67e22'],
+];
+
+// angleDiff：兩個角度相差多少，換算到 −π..π（例如 350° 和 10° 相差 20°，不是 340°）。自學關鍵字：angle wrapping。
+function angleDiff(a: number, b: number): number {
+  return Math.atan2(Math.sin(b - a), Math.cos(b - a));
+}
+// turnToward：從角度 from 往 to 轉，這一次最多轉 maxStep 弧度（走最短的方向）。
+function turnToward(from: number, to: number, maxStep: number): number {
+  const d = angleDiff(from, to);
+  return Math.abs(d) <= maxStep ? to : from + Math.sign(d) * maxStep;
+}
+
+// rideGeometry：騎車的方塊模型（S2 先用方塊代替，S6 再換 Blender 精模）。車頭朝 +Z，地面 y = 0。
+// 回傳 [車身（車架 + 兩個輪子）, 騎士（坐姿上半身 + 頭）]，分成兩組才能各自上色。
+function rideGeometry(): [THREE.BufferGeometry, THREE.BufferGeometry] {
+  const wheel = () => new THREE.CylinderGeometry(0.26, 0.26, 0.1, 10).rotateZ(Math.PI / 2);
+  const frame = new THREE.BoxGeometry(0.34, 0.32, 1.25).translate(0, 0.5, 0);
+  const shield = new THREE.BoxGeometry(0.4, 0.5, 0.12).translate(0, 0.75, 0.5);   // 車頭擋板
+  const vehicle = mergeGeometries([frame, shield, wheel().translate(0, 0.26, 0.55), wheel().translate(0, 0.26, -0.55)]
+    .map(g => g.toNonIndexed()))!;
+  const torso = new THREE.CylinderGeometry(0.17, 0.21, 0.62, 6).translate(0, 1.1, -0.1);
+  const head = new THREE.SphereGeometry(0.14, 6, 4).translate(0, 1.55, -0.05);
+  const rider = mergeGeometries([torso.toNonIndexed(), head.toNonIndexed()])!;
+  return [vehicle, rider];
+}
 
 // personGeometry：遠景用的 1.65 公尺佔位小人，腳底在 y = 0。
 function personGeometry(): THREE.BufferGeometry {
@@ -57,15 +118,17 @@ function clothesOf(era: number, k: number): [string, string] {
 }
 
 interface Actor {
-  root: THREE.Object3D; mixer: THREE.AnimationMixer; acts: Record<Clip, THREE.AnimationAction>;
+  // [舊代碼備查 2026-12-02] acts 原本是建立演員時一次建好的 Record<Clip, AnimationAction>；S6 改成用到才從動作庫建（13 段 × 幾十個演員）
+  root: THREE.Object3D; mixer: THREE.AnimationMixer; acts: Partial<Record<Clip, THREE.AnimationAction>>;
+  type: string;                 // 用哪一種模型（玩具人物的身分，或舊的寫實人物 'real'）
   clip: Clip | null; who: number;
   handL: THREE.Object3D | null; handR: THREE.Object3D | null;
   hoe: THREE.Mesh; stool: THREE.Mesh;
   shirt: THREE.MeshStandardMaterial[]; pants: THREE.MeshStandardMaterial[];   // 這個演員自己的衣服材質（複製出來才能各自換色）
   dressed: string;   // 目前穿的是「誰、哪個年代」，換人或換年代才重新上色
 }
-// 一個人這一幀要畫在哪、面向哪、播什麼
-export interface Pose { x: number; y: number; z: number; heading: number; clip: Clip; speed: number }
+// 一個人這一幀要畫在哪、面向哪、播什麼；ride 為 true 時畫成騎車（S2）；model 指定臨時演員用哪一種玩具人物（S6，例如警察）
+export interface Pose { x: number; y: number; z: number; heading: number; clip: Clip; speed: number; ride?: boolean; model?: ToyKind }
 
 export class People {
   group = new THREE.Group();
@@ -91,8 +154,20 @@ export class People {
   visible = 0; nearCount = 0; midCount = 0;   // 這一幀各級畫了幾個人（效能面板用）
   era = 0;                                     // 目前年代（決定衣服配色）
   hour = 12;                                   // 目前遊戲鐘點（夜市站位用，Stage 每幀設定）
-  private midShirt: THREE.InstancedMesh[] = []; private midPants: THREE.InstancedMesh[] = [];
+  // [舊代碼備查 2026-12-02] private midShirt: THREE.InstancedMesh[] = []; private midPants: THREE.InstancedMesh[] = [];
+  //   中景只有一組時的上衣、褲子清單；S6 改成每組各自一份（midSets 的 shirt、pants）
+  // 中景分組（S6）：玩具人物有男、女兩種簡模（human.man／woman.toy1.lod1），每組各自的實例化網格與這一幀畫了幾個
+  private midSets: { meshes: THREE.InstancedMesh[]; shirt: THREE.InstancedMesh[]; pants: THREE.InstancedMesh[]; n: number }[] = [];
   private col2 = new THREE.Color();
+  // 騎車的人（S2）：車身與騎士各一組實例化網格
+  private rideBody: THREE.InstancedMesh; private rideMan: THREE.InstancedMesh;
+  // 每個走在路上的人這一趟要去哪、要不要騎車（出發時判斷一次，同一趟路不會中途換）
+  private trips = new Map<number, { dest: number; ride: boolean }>();
+  // 起步停步過渡的狀態：畫面位置、目前速度、巡航速度（這一趟走路的速度）、面向、是否騎車
+  private ease = new Map<number, { x: number; z: number; v: number; cruise: number; h: number; ride: boolean }>();
+  rideCount = 0;   // 這一幀畫了幾台車（效能面板用）
+  // 騎車的 Blender 交通工具（S6）：每種車的每個材質一個實例化網格；paint 是車身漆（每台換色）；seat 是騎士要抬高多少
+  private rides = new Map<string, { meshes: THREE.InstancedMesh[]; paint: THREE.InstancedMesh[]; n: number; seat: number }>();
 
   constructor(map: TaipeiMap, town: Town, count: number) {
     this.map = map; this.town = town;
@@ -101,6 +176,14 @@ export class People {
     this.far.frustumCulled = false;   // 人散在整張地圖，整群的外框球很大，剔除沒有意義
     for (let k = 0; k < count; k++) this.far.setColorAt(k, this.col.set('#ccc'));
     this.group.add(this.far);
+    const [vg, rg] = rideGeometry();
+    this.rideBody = new THREE.InstancedMesh(vg, new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.2 }), count);
+    this.rideMan = new THREE.InstancedMesh(rg, new THREE.MeshStandardMaterial({ roughness: 0.8 }), count);
+    for (const im of [this.rideBody, this.rideMan]) {
+      im.count = 0; im.castShadow = true; im.frustumCulled = false;
+      for (let k = 0; k < count; k++) im.setColorAt(k, this.col.set('#fff'));   // 先建好 instanceColor，之後每幀改色
+      this.group.add(im);
+    }
     this.heading = new Float32Array(count);
     // 建築的正面中心：佔地中心往正面方向走半個深度；朝向用格子方位換成世界座標的單位向量
     const dirs: Record<number, [number, number]> = { [Face.S]: [0, 1], [Face.N]: [0, -1], [Face.E]: [1, 0], [Face.W]: [-1, 0] };
@@ -112,52 +195,208 @@ export class People {
     });
   }
 
-  // load：載入近景（有骨架、有動作）與中景（靜態簡模）。失敗就一直用遠景小人。
-  async load(nearUrl: string, midUrl: string, count: number): Promise<void> {
+  // ===== 模型載入（S6：玩具風人物）=====
+  // templates：每種模型的原型（複製出演員用）；clipLib：動作庫（全部模型共用同一副骨架，AnimationMixer 依骨頭名稱綁定）
+  private templates = new Map<string, THREE.Object3D>();
+  private clipLib: Partial<Record<Clip, THREE.AnimationClip>> = {};
+  private toy = false;                 // 玩具人物載入成功（否則用舊的寫實人物 'real'）
+  private propKit: { hoeGeo: THREE.BufferGeometry; bladeGeo: THREE.BufferGeometry; stoolGeo: THREE.BufferGeometry; wood: THREE.Material; iron: THREE.Material } | null = null;
+  // female[k]：第 k 位居民是不是女性（main 依名字設定，見 isFemaleName）；還沒設定時用編號雜湊
+  female: Uint8Array | null = null;
+
+  // load：載入近景玩具人物（12 種身分 + 動作庫）與中景簡模（玩具男性的外型，靜態實例化）。
+  // 玩具人物載入失敗就退回舊的寫實人物（human.man_mid.postwar1），再失敗就一直用遠景小人。
+  // [舊代碼備查 2026-12-02] 原本 load(nearUrl, midUrl, count)：只有一種寫實人物，一次複製 NEAR_MAX 份；
+  //   S6 改成依身分挑模型、用到才複製（makeActor），動作從動作庫拿。
+  async load(base: string, count: number): Promise<void> {
+    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+    const loader = new GLTFLoader();
+    const wood = new THREE.MeshStandardMaterial({ color: '#7a5a3a', roughness: 0.8 });
+    const iron = new THREE.MeshStandardMaterial({ color: '#4a4a4c', roughness: 0.5, metalness: 0.6 });
+    this.propKit = {
+      hoeGeo: new THREE.CylinderGeometry(0.018, 0.018, 1, 5).translate(0, 0.5, 0),   // 長度 1，用縮放拉到實際長
+      bladeGeo: new THREE.BoxGeometry(0.2, 0.02, 0.16).translate(0, 0, 0.06),
+      stoolGeo: new THREE.BoxGeometry(0.42, 0.4, 0.34).translate(0, 0.2, 0), wood, iron,
+    };
+    let mid: GLTF;
     try {
-      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
-      const loader = new GLTFLoader();
-      const [near, mid]: GLTF[] = await Promise.all([loader.loadAsync(nearUrl), loader.loadAsync(midUrl)]);
-      mid.scene.updateMatrixWorld(true);
-      mid.scene.traverse(o => {
+      const all: GLTF[] = await Promise.all(TOY_CAST.map(k => loader.loadAsync(`${base}human.${k}.toy1.lod0.glb`)));
+      TOY_CAST.forEach((k, i) => this.templates.set(k, all[i].scene));
+      for (const n of CLIPS) this.clipLib[n] = all[0].animations.find(a => a.name === n);   // all[0] 是 man（動作庫）
+      if (!this.clipLib.walk || !this.clipLib.run) throw new Error('動作庫缺少 walk 或 run');
+      mid = all[0];
+      this.toy = true;
+      await this.loadPets(loader, base);
+    } catch (err) {
+      console.warn('[people] 玩具人物載入失敗，改用寫實人物', err);
+      try {
+        const [near, m2]: GLTF[] = await Promise.all([loader.loadAsync(base + 'human.man_mid.postwar1.lod0.glb'), loader.loadAsync(base + 'human.man_mid.postwar1.lod1.glb')]);
+        this.templates.set('real', near.scene);
+        for (const n of CLIPS) this.clipLib[n] = near.animations.find(a => a.name === n);
+        mid = m2;
+      } catch (err2) { console.warn('[people] 人物精模載入失敗，全部用遠景小人', err2); return; }
+    }
+    // 中景：每個簡模的每個網格各做一個實例化網格（不需要骨架動畫）；上衣、褲子的顏色每人不同。
+    // [舊代碼備查 2026-12-02] 原本只有一組（寫實人物 lod1）；S6 玩具人物分男、女兩組，用 lod1 簡模（約 800 面，近景模型約 3,300 面，
+    //   中景 500 多人直接用近景模型時畫面三角面從 2.1M 漲到 4.4M）
+    let mids: GLTF[] = [mid];
+    if (this.toy) {
+      try { mids = await Promise.all(['man', 'woman'].map(k => loader.loadAsync(`${base}human.${k}.toy1.lod1.glb`))); }
+      catch (err) { console.warn('[people] 中景簡模載入失敗，用近景模型', err); }
+    }
+    for (const g of mids) {
+      const set = { meshes: [] as THREE.InstancedMesh[], shirt: [] as THREE.InstancedMesh[], pants: [] as THREE.InstancedMesh[], n: 0 };
+      g.scene.updateMatrixWorld(true);
+      g.scene.traverse(o => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh) return;
         const im = new THREE.InstancedMesh(mesh.geometry.clone().applyMatrix4(mesh.matrixWorld), mesh.material, count);
         im.count = 0; im.castShadow = true; im.frustumCulled = false;
         const mname = (mesh.material as THREE.Material).name;
         if (mname === 'cotton' || mname === 'twill') for (let i = 0; i < count; i++) im.setColorAt(i, this.col.set('#fff'));
-        if (mname === 'cotton') this.midShirt.push(im); if (mname === 'twill') this.midPants.push(im);
-        this.mid.push(im); this.group.add(im);
+        if (mname === 'cotton') set.shirt.push(im); if (mname === 'twill') set.pants.push(im);
+        set.meshes.push(im); this.mid.push(im); this.group.add(im);
       });
-      const clips = Object.fromEntries(CLIPS.map(n => [n, near.animations.find(a => a.name === n)])) as Record<Clip, THREE.AnimationClip | undefined>;
-      if (!clips.walk || !clips.run) throw new Error('近景人物缺少 walk 或 run 動作');
-      // 道具：鋤頭（木柄 + 鐵刃）與矮凳，每個演員各一份
-      const wood = new THREE.MeshStandardMaterial({ color: '#7a5a3a', roughness: 0.8 });
-      const iron = new THREE.MeshStandardMaterial({ color: '#4a4a4c', roughness: 0.5, metalness: 0.6 });
-      const hoeGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 5).translate(0, 0.5, 0);   // 長度 1，用縮放拉到實際長
-      const bladeGeo = new THREE.BoxGeometry(0.2, 0.02, 0.16).translate(0, 0, 0.06);
-      const stoolGeo = new THREE.BoxGeometry(0.42, 0.4, 0.34).translate(0, 0.2, 0);
-      // 近景演員：同一個模型複製 40 份（SkeletonUtils.clone 會連骨架一起複製，每份可以各自播動作）
-      for (let k = 0; k < NEAR_MAX; k++) {
-        const root = cloneSkinned(near.scene);
-        const shirt: THREE.MeshStandardMaterial[] = [], pants: THREE.MeshStandardMaterial[] = [];
-        root.traverse(o => {
+      this.midSets.push(set);
+    }
+  }
+
+  // ===== 寵物（S6）：牽狗散步的狗、店門口的貓 =====
+  private petTpl = new Map<string, GLTF>();
+  private pets: { root: THREE.Object3D; mixer: THREE.AnimationMixer; acts: Map<string, THREE.AnimationAction>; kind: string; key: string; clip: string }[] = [];
+  petCount = 0;   // 這一幀畫了幾隻（效能面板用）
+  // herd：外面（地標）算好的牛群站位；updatePets 只畫鏡頭附近的（2026-12-02 加，山腳小牧場與擎天崗）
+  herd: { key: string; kind: string; x: number; z: number; h: number; clip: string; speed: number }[] = [];
+  // hasPet：這種動物的模型載入了沒（地標據此決定要不要收起方塊牛）
+  hasPet(kind: string): boolean { return this.petTpl.has(kind); }
+
+  // loadPets：載入狗、貓與騎車用的交通工具（失敗就不畫寵物、騎車維持方塊模型）。
+  private async loadPets(loader: { loadAsync(url: string): Promise<GLTF> }, base: string): Promise<void> {
+    try {
+      // [舊代碼備查 2026-12-02] 原本只載入狗、貓；山腳小牧場的黃牛、擎天崗的水牛也一起載入
+      const kinds = ['dog', 'cat', 'cow', 'buffalo'];
+      const all = await Promise.all(kinds.map(k => loader.loadAsync(`${base}animal.${k}.toy1.lod0.glb`)));
+      kinds.forEach((k, i) => this.petTpl.set(k, all[i]));
+    } catch (err) { console.warn('[people] 寵物模型載入失敗', err); }
+    try {
+      // 騎車：戰後腳踏車、起飛偉士牌、繁華以後機車（seat 是座墊比方塊模型的座墊高多少，騎士跟著上下移）
+      const kinds: [string, string, number][] = [['bicycle', 'vehicle.bicycle.postwar1.lod0.glb', 0.05], ['vespa', 'vehicle.vespa.boom1.lod0.glb', -0.1], ['scooter', 'vehicle.scooter.boom2.lod0.glb', -0.05]];
+      const gl = await Promise.all(kinds.map(([, f]) => loader.loadAsync(base + f)));
+      kinds.forEach(([kind, , seat], i) => {
+        const meshes: THREE.InstancedMesh[] = [], paint: THREE.InstancedMesh[] = [];
+        gl[i].scene.updateMatrixWorld(true);
+        gl[i].scene.traverse(o => {
           const m = o as THREE.Mesh;
           if (!m.isMesh) return;
-          m.frustumCulled = false;
-          const mat = m.material as THREE.MeshStandardMaterial;
-          if (mat.name === 'cotton' || mat.name === 'twill') { const c = mat.clone(); m.material = c; (mat.name === 'cotton' ? shirt : pants).push(c); }
+          let mat = m.material as THREE.MeshStandardMaterial;
+          // 車身漆（paint）每台不同顏色：材質改成白色，顏色交給每個實例
+          if (mat.name === 'paint') { mat = mat.clone(); mat.color.set('#fff'); }
+          const im = new THREE.InstancedMesh(m.geometry.clone().applyMatrix4(m.matrixWorld), mat, this.heading.length);
+          im.count = 0; im.castShadow = true; im.frustumCulled = false;
+          if (mat.name === 'paint') { for (let k = 0; k < this.heading.length; k++) im.setColorAt(k, this.col.set('#fff')); paint.push(im); }
+          meshes.push(im); this.group.add(im);
         });
-        root.visible = false;
-        const mixer = new THREE.AnimationMixer(root);
-        const acts = {} as Record<Clip, THREE.AnimationAction>;
-        for (const n of CLIPS) { const c = clips[n] ?? clips.walk!; acts[n] = mixer.clipAction(c); }
-        const hoe = new THREE.Mesh(hoeGeo, wood); hoe.add(new THREE.Mesh(bladeGeo, iron)); hoe.visible = false; hoe.castShadow = true;
-        const stool = new THREE.Mesh(stoolGeo, wood); stool.visible = false; stool.castShadow = true;
-        this.actors.push({ root, mixer, acts, clip: null, who: -1, handL: root.getObjectByName('hand_l') ?? null, handR: root.getObjectByName('hand_r') ?? null, hoe, stool, shirt, pants, dressed: '' });
-        this.group.add(root, hoe, stool);
+        this.rides.set(kind, { meshes, paint, n: 0, seat });
+      });
+      this.rideBody.visible = false;
+    } catch (err) { console.warn('[people] 交通工具模型載入失敗，騎車維持方塊模型', err); }
+  }
+
+  // updatePets：牽狗的人身邊畫一隻狗（在主人左前方 0.9 公尺，跟著走或站著搖尾巴）；鏡頭附近四分之一的店門口白天坐一隻貓。
+  private updatePets(camera: THREE.Camera, dt: number): void {
+    const want: { key: string; kind: string; x: number; z: number; h: number; clip: string; speed: number }[] = [];
+    for (const [k, act] of this.byPerson) {
+      if (act.clip !== 'walk_dog') continue;
+      const ps = this.poses.get(k);
+      if (!ps) continue;
+      const fx = Math.sin(ps.heading), fz = Math.cos(ps.heading);
+      want.push({ key: `d${k}`, kind: 'dog', x: ps.x + fx * 0.9 + fz * 0.5, z: ps.z + fz * 0.9 - fx * 0.5, h: ps.heading, clip: ps.speed > 0.2 ? 'walk' : 'idle', speed: ps.speed });
+    }
+    if (this.hour >= 6 && this.hour < 19) this.town.sites.forEach((s, i) => {
+      if (s.use !== Use.Shop || hash2(i, 0, 92) % 4 !== 0 || want.length >= 12) return;
+      const a = this.anchors[i], x = a.x + a.dx * (a.depth / 2 + 0.6) + a.dz * 1.3, z = a.z + a.dz * (a.depth / 2 + 0.6) - a.dx * 1.3;
+      if (this.p.set(x, 0, z).distanceTo(camera.position) > NEAR_M) return;
+      want.push({ key: `c${i}`, kind: 'cat', x, z, h: Math.atan2(a.dx, a.dz) + (hash2(i, 1, 92) % 100) / 100 - 0.5, clip: 'sit', speed: 0 });
+    });
+    // 牛群：只畫鏡頭 NEAR_M × 2 以內的（牛比人大，遠一點也看得出在動）
+    for (const c of this.herd) if (this.p.set(c.x, 0, c.z).distanceTo(camera.position) < NEAR_M * 2) want.push(c);
+    const keep = new Set(want.map(w => w.key));
+    for (const p of this.pets) if (!keep.has(p.key)) { p.key = ''; p.root.visible = false; }
+    for (const w of want) {
+      let pet = this.pets.find(p => p.key === w.key);
+      if (!pet) {
+        pet = this.pets.find(p => !p.key && p.kind === w.kind);
+        if (!pet) {
+          const tpl = this.petTpl.get(w.kind);
+          if (!tpl) continue;
+          const root = cloneSkinned(tpl.scene);
+          root.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) { m.frustumCulled = false; m.castShadow = true; } });
+          const mixer = new THREE.AnimationMixer(root), acts = new Map<string, THREE.AnimationAction>();
+          for (const c of tpl.animations) acts.set(c.name, mixer.clipAction(c));
+          pet = { root, mixer, acts, kind: w.kind, key: '', clip: '' };
+          this.pets.push(pet); this.group.add(root);
+        }
+        pet.key = w.key; pet.clip = '';
       }
-    } catch (err) { console.warn('[people] 人物精模載入失敗，全部用遠景小人', err); }
+      pet.root.visible = true;
+      pet.root.position.set(w.x, heightAt(this.map, w.x, w.z), w.z);
+      pet.root.quaternion.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, w.h);
+      if (pet.clip !== w.clip) {
+        const next = pet.acts.get(w.clip) ?? pet.acts.get('idle');
+        if (next) { const prev = pet.acts.get(pet.clip); next.reset().play(); if (prev) prev.crossFadeTo(next, 0.25, false); }
+        pet.clip = w.clip;
+      }
+      // 走路動作的快慢跟著實際速度（狗 1.2 公尺／秒是原速；牛步伐大，0.5 公尺／秒就是原速）
+      const pace = w.kind === 'cow' || w.kind === 'buffalo' ? 0.5 : 1.2;
+      pet.mixer.timeScale = w.clip === 'walk' ? Math.min(3, Math.max(0.6, w.speed / pace)) : 1;
+      pet.mixer.update(dt);
+    }
+    this.petCount = want.length;
+  }
+
+  // makeActor：複製一份某種模型當近景演員（SkeletonUtils.clone 連骨架一起複製，每份可以各自播動作）。
+  private makeActor(type: string): Actor {
+    const root = cloneSkinned(this.templates.get(type)!);
+    const shirt: THREE.MeshStandardMaterial[] = [], pants: THREE.MeshStandardMaterial[] = [];
+    root.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.frustumCulled = false;
+      const mat = m.material as THREE.MeshStandardMaterial;
+      // 只有 cotton／twill 換色；制服（uniform）不換
+      if (mat.name === 'cotton' || mat.name === 'twill') { const c = mat.clone(); m.material = c; (mat.name === 'cotton' ? shirt : pants).push(c); }
+    });
+    root.visible = false;
+    const k = this.propKit!;
+    const hoe = new THREE.Mesh(k.hoeGeo, k.wood); hoe.add(new THREE.Mesh(k.bladeGeo, k.iron)); hoe.visible = false; hoe.castShadow = true;
+    const stool = new THREE.Mesh(k.stoolGeo, k.wood); stool.visible = false; stool.castShadow = true;
+    const act: Actor = { root, mixer: new THREE.AnimationMixer(root), acts: {}, type, clip: null, who: -1,
+      handL: root.getObjectByName('hand_l') ?? null, handR: root.getObjectByName('hand_r') ?? null, hoe, stool, shirt, pants, dressed: '' };
+    this.actors.push(act);
+    this.group.add(root, hoe, stool);
+    return act;
+  }
+
+  // action：演員的某段動作（用到才從動作庫建；動作庫沒有的退回 idle）。
+  private action(act: Actor, clip: Clip): THREE.AnimationAction {
+    let a = act.acts[clip];
+    if (!a) { a = act.mixer.clipAction(this.clipLib[clip] ?? this.clipLib.idle ?? this.clipLib.walk!); act.acts[clip] = a; }
+    return a;
+  }
+
+  // castOf：第 k 個人（或臨時演員）該用哪一種模型。居民依身分、性別與正在做的事；臨時演員依 Pose.model，沒指定就依編號輪流。
+  //   小孩 → child；學生 → student；長輩 → elder／grandma；在店門口顧攤的 → vendor（男）；其他大人 → man／woman。
+  private castOf(k: number, cur: Int32Array, ps: Pose): string {
+    if (!this.toy) return 'real';
+    if (ps.model) return ps.model;
+    if (k >= EXTRA_ID) return CIVIL[k % CIVIL.length];
+    const o = k * SNAP_STRIDE, role = cur[o + 5];
+    const f = this.female ? this.female[k] === 1 : hash2(k, 0, 77) % 2 === 0;
+    if (role === Role.Child) return 'child';
+    if (role === Role.Student) return 'student';
+    if (role === Role.Elder) return f ? 'grandma' : 'elder';
+    if (!f && cur[o + 2] === Act.Work && cur[o + 3] !== 1 && this.town.sites[cur[o + 4]]?.use === Use.Shop) return 'vendor';
+    return f ? 'woman' : 'man';
   }
 
   // stage：把在同一棟建築戶外做事的人排成小劇場，回傳每個人的站位。now 是毫秒（決定聊天輪到誰說話）。
@@ -177,9 +416,20 @@ export class People {
     for (const [site, list] of groups) {
       const a = this.anchors[site], use = this.town.sites[site].use;
       const fx = a.x + a.dx * (a.depth / 2), fz = a.z + a.dz * (a.depth / 2);   // 正面牆的中心
-      const workers = list.filter(k => cur[k * SNAP_STRIDE + 2] === Act.Work);
-      const guests = list.filter(k => cur[k * SNAP_STRIDE + 2] !== Act.Work);
-      if (use === Use.Landmark) { this.stageLandmark(site, list, put, now); continue; }
+      // 做家事（S4）：站在自家門口 1.2 公尺處，沿著正面一字排開。長輩在騎樓坐矮凳乘涼；
+      // 持家的人掃地、晾衣服，S6 做好動作之前先用「站著」代替。
+      const chores = list.filter(k => cur[k * SNAP_STRIDE + 2] === Act.Chore);
+      chores.forEach((k, i) => {
+        const t = (i - (chores.length - 1) / 2) * 1.1, elder = cur[k * SNAP_STRIDE + 5] === Role.Elder;
+        // [舊代碼備查 2026-12-02] 持家的人原本播 'idle'（S6 之前沒有掃地、晾衣服的動作）
+        put(k, fx + a.dx * 1.2 + a.dz * t, fz + a.dz * 1.2 - a.dx * t, elder ? Math.atan2(a.dx, a.dz) : (hash2(k, site, 5) % 628) / 100,
+          elder ? 'sit' : hash2(k, site, 6) % 2 ? 'sweep' : 'laundry');
+      });
+      if (chores.length === list.length) continue;
+      const rest = chores.length ? list.filter(k => cur[k * SNAP_STRIDE + 2] !== Act.Chore) : list;
+      const workers = rest.filter(k => cur[k * SNAP_STRIDE + 2] === Act.Work);
+      const guests = rest.filter(k => cur[k * SNAP_STRIDE + 2] !== Act.Work);
+      if (use === Use.Landmark) { this.stageLandmark(site, rest, put, now); continue; }
       if (use === Use.Field) {
         // 下田：在田格附近散開，每人位置與面向由編號雜湊決定（不會每幀亂跳）
         for (const k of workers) {
@@ -188,7 +438,8 @@ export class People {
         }
       } else if (use === Use.Shop) {
         // 攤販站在店門口 1.5 公尺、面向街；客人在攤前 3.5 公尺處圍成半圈、面向店
-        workers.forEach((k, i) => put(k, fx + a.dx * 1.5 + a.dz * (i - (workers.length - 1) / 2) * 1.2, fz + a.dz * 1.5 - a.dx * (i - (workers.length - 1) / 2) * 1.2, Math.atan2(a.dx, a.dz), 'talk'));
+        workers.forEach((k, i) => put(k, fx + a.dx * 1.5 + a.dz * (i - (workers.length - 1) / 2) * 1.2, fz + a.dz * 1.5 - a.dx * (i - (workers.length - 1) / 2) * 1.2, Math.atan2(a.dx, a.dz),
+          hash2(k, site, 8) % 3 === 0 ? 'squat' : 'talk'));   // 三分之一的攤販蹲著顧攤（S6）
         guests.forEach((k, i) => {
           const t = guests.length > 1 ? i / (guests.length - 1) - 0.5 : 0;     // −0.5..0.5 在半圈上的位置
           const ox = a.dx * 3.5 + a.dz * t * 3, oz = a.dz * 3.5 - a.dx * t * 3;
@@ -199,7 +450,7 @@ export class People {
         // 每圈每 4 秒換一個人說話，長輩坐矮凳。
         // [舊代碼備查 2026-12-01] 原本整群圍成一個圈、半徑隨人數變大：上百人逛到同一所學校時圍成半徑 30 公尺的大圓。
         const gx = fx + a.dx * 6, gz = fz + a.dz * 6;
-        const sorted = list.slice().sort((p, q) => p - q);   // 依編號分圈：同一批人每幀分到同一圈，不會跳來跳去
+        const sorted = rest.slice().sort((p, q) => p - q);   // [舊代碼備查 2026-12-02] 原本 list（S4 起扣掉做家事的人）   // 依編號分圈：同一批人每幀分到同一圈，不會跳來跳去
         for (let c = 0; c * 5 < sorted.length; c++) {
           const ring = sorted.slice(c * 5, c * 5 + 5);
           const sa = c * 2.39996, sr = 5.5 * Math.sqrt(c);     // 黃金角螺旋：點與點的距離大致相等。自學關鍵字：golden angle、phyllotaxis
@@ -228,7 +479,8 @@ export class People {
         case 'temple':
           if (this.hour >= 17.5 || this.hour < 0.5) {
             // 夜市：沿士林大街兩側的攤位，面向攤子
-            const side = i % 2 ? 1 : -1, x = (112 + r(k, 1) * 26) * C, z = 202 * C + side * 6;
+            // [舊代碼備查 2026-12-02] 原本 x = (112 + r * 26) 格、z = 202 格 ± 6 公尺（V2.3 座標、攤位在 ±10.4 公尺）
+            const M = NIGHT_MARKET, side = i % 2 ? 1 : -1, x = (M.x0 + 1 + r(k, 1) * (M.x1 - M.x0 - 2)) * C, z = (M.y + 0.5) * C + side * 2.4;
             put(k, x, z, side > 0 ? 0 : Math.PI, talk);
           } else if (i % 3 === 0) {
             // 正殿裡參拜（剖面時看得到）：廟轉了 180°，所以區域座標的神桌方向在世界的 +Z
@@ -241,7 +493,7 @@ export class People {
           put(k, c.x + (r(k, 1) - 0.5) * 24, c.z + (r(k, 2) - 0.5) * 24, r(k, 3) * 6.28, talk, 0.25);
           break;
         case 'ntu': {
-          const zRoad = 364 * C + C / 2;
+          const zRoad = NTU_AVENUE.y * C + C / 2;   // [舊代碼備查 2026-12-02] 原本 364 * C + C / 2
           if (i % 3 === 0) {   // 圖書館裡看書（剖面時看得到）
             const lx = (x1 - 4) * C;
             put(k, lx + (r(k, 1) - 0.5) * 14, zRoad + (r(k, 2) - 0.5) * 18, r(k, 3) * 6.28, 'sit');
@@ -266,9 +518,12 @@ export class People {
   private disp = new Map<number, { x: number; z: number }>();
 
   // update：用前後兩張快照內插出現在的位置，再依距離分配到三級。a 是 0..1 的內插比例；interval 是快照間隔（毫秒）。
-  // smooth（1× 以下才開）：目標位置一下跳了幾公尺到 40 公尺內（走到店門口後換成攤前站位、聊天圈換人），
-  // 改成以步行速度走過去，不再瞬移；超過 40 公尺（進出室內、讀檔）照舊直接換位。
-  update(prev: Int32Array, cur: Int32Array, a: number, camera: THREE.Camera, camDist: number, interval: number, smooth = false): void {
+  // mode（SPEC V2.4 第 12.2.1 節）：
+  //   smooth（觀察檔）：目標位置一下跳了幾公尺到 40 公尺內（走到店門口後換成攤前站位、聊天圈換人），改成以步行速度走過去。
+  //   ease（1×、暫停）：起步先轉身再 0.5 秒加速、到站前 0.5 秒減速（easeMoves）。
+  //   raw（8× 以上）：直接照快照內插畫。
+  // [舊代碼備查 2026-12-02] 原本最後一個參數是 smooth = false（1× 以下都開平滑換位），1× 時會出現追趕式加速。
+  update(prev: Int32Array, cur: Int32Array, a: number, camera: THREE.Camera, camDist: number, interval: number, mode: MoveMode = 'raw'): void {
     const now = performance.now(), dt = Math.min(0.1, (now - this.last) / 1000); this.last = now;
     const n = cur.length / SNAP_STRIDE;
     const poses = new Map<number, Pose>();
@@ -276,7 +531,7 @@ export class People {
       for (const [k, ps] of this.stage(cur, now)) poses.set(k, ps);
       for (let k = 0; k < n; k++) {
         const o = k * SNAP_STRIDE;
-        if (cur[o + 3] !== 1) continue;   // 只處理走在路上的人（戶外做事的人已由 stage 排好，室內的不畫）
+        if (cur[o + 3] !== 1) { this.trips.delete(k); continue; }   // 只處理走在路上的人（戶外做事的人已由 stage 排好，室內的不畫）
         const x0 = prev[o], y0 = prev[o + 1], x1 = cur[o], y1 = cur[o + 1];
         // 兩張快照之間移動太遠（讀檔、瞬移）就不內插，直接用新位置
         const far = Math.abs(x1 - x0) + Math.abs(y1 - y0) > 64 * FP;
@@ -285,33 +540,88 @@ export class People {
         if (x1 !== x0 || y1 !== y0) this.heading[k] = Math.atan2(x1 - x0, y1 - y0);
         // 畫面上的速度：只有內插還在進行（a < 1）時才算在移動（暫停或等下一張快照時不會原地跑）
         const v = far || a >= 1 ? 0 : Math.hypot(x1 - x0, y1 - y0) / FP * CELL_M / Math.max(0.016, interval / 1000);
-        poses.set(k, { x: wx, y: heightAt(this.map, wx, wz), z: wz, heading: this.heading[k], clip: v > 4 ? 'run' : v < 0.2 ? 'idle' : 'walk', speed: v });
+        const flee = cur[o + 2] === Act.Flee;
+        // 這一趟要不要騎車：目的地換了才重新判斷，用「現在位置到目的地正門」的直線距離；避難的人一律用跑的
+        const dest = cur[o + 4];
+        let trip = this.trips.get(k);
+        if (!trip || trip.dest !== dest) {
+          const d = this.anchors[dest];
+          trip = { dest, ride: !flee && Math.hypot(d.x - wx, d.z - wz) > RIDE_M };
+          this.trips.set(k, trip);
+        }
+        // 只有避難的人播跑步，其他人再快也播走路（SPEC V2.4 第 12.2.1 節）
+        // [舊代碼備查 2026-12-02] 原本 clip: v > 4 ? 'run' : v < 0.2 ? 'idle' : 'walk'：1× 時每個走路的人都在跑
+        // 走路的動作（S6）：去店家上班、送貨的人挑擔；三分之一的長輩、持家的人逛街時牽狗（狗由 updatePets 畫在身邊）
+        const act = cur[o + 2], role = cur[o + 5];
+        const walkClip: Clip = act === Act.Work && this.town.sites[dest]?.use === Use.Shop && hash2(k, 0, 93) % 2 === 0 ? 'carry'
+          : act === Act.Leisure && (role === Role.Elder || role === Role.Homemaker) && hash2(k, 0, 91) % 3 === 0 ? 'walk_dog' : 'walk';
+        poses.set(k, { x: wx, y: heightAt(this.map, wx, wz), z: wz, heading: this.heading[k],
+          clip: v < 0.2 ? 'idle' : flee && v > 4 ? 'run' : walkClip, speed: v, ride: trip.ride });
       }
     }
 
+    // 轉頭看熱鬧（S5）：快照第 7 個整數是正在看的建築，人面向那棟建築的正門；走路中的人停下來站著看
+    if (camDist <= SHOW_M) for (let k = 0; k < n; k++) {
+      const lk = cur[k * SNAP_STRIDE + 6], ps = lk >= 0 ? poses.get(k) : undefined;
+      if (!ps) continue;
+      const t = this.anchors[lk], tx = t.x + t.dx * (t.depth / 2), tz = t.z + t.dz * (t.depth / 2);
+      ps.heading = Math.atan2(tx - ps.x, tz - ps.z);
+      if (ps.clip === 'walk') { ps.clip = 'idle'; ps.speed = 0; }
+    }
+    // 起步停步只套在居民自己的站位上；事件主角與臨時演員由別的模組擺位，不套（並清掉狀態，回來時直接換位）
+    if (mode === 'ease') this.easeMoves(poses, dt); else this.ease.clear();
     if (camDist <= SHOW_M) {
-      for (const [k, ps] of this.overrides) poses.set(k, ps);
+      for (const [k, ps] of this.overrides) { poses.set(k, ps); this.ease.delete(k); }
       for (const [k, ps] of this.extras) poses.set(k, ps);
     }
-    if (smooth) this.smoothPoses(poses, dt);
+    if (mode === 'smooth') this.smoothPoses(poses, dt);
     else { this.disp.clear(); for (const [k, ps] of poses) this.disp.set(k, { x: ps.x, z: ps.z }); }
     this.poses = poses;
-    // 依距離分級：近景候選依距離排序取前 40，已經在演的人優先保留（演員固定配對，動作不會跳）
+    // 依距離分級：近景候選依距離排序取前 40，已經在演的人優先保留（演員固定配對，動作不會跳）；騎車的人不進近景
     const dist = new Map<number, number>();
     for (const [k, ps] of poses) dist.set(k, this.p.set(ps.x, ps.y, ps.z).distanceTo(camera.position));
     const nearSet = new Set<number>();
-    if (this.actors.length) {
-      const cand = [...dist].filter(([, d]) => d < NEAR_M).sort((p, q) => p[1] - q[1]).slice(0, this.actors.length);
-      for (const [k] of cand) nearSet.add(k);
+    const want = new Map<number, string>();   // 近景的人各要哪一種模型
+    if (this.templates.size) {
+      // [舊代碼備查 2026-12-02] 原本 slice(0, this.actors.length)（演員一開始就複製好 NEAR_MAX 份）；S6 改成上限 NEAR_MAX、用到才複製
+      const cand = [...dist].filter(([k, d]) => d < NEAR_M && !poses.get(k)!.ride).sort((p, q) => p[1] - q[1]).slice(0, NEAR_MAX);
+      for (const [k] of cand) { nearSet.add(k); want.set(k, this.castOf(k, cur, poses.get(k)!)); }
     }
-    for (const [k, act] of this.byPerson) if (!nearSet.has(k)) { act.who = -1; act.root.visible = act.hoe.visible = act.stool.visible = false; this.byPerson.delete(k); }
-    const free = this.actors.filter(x => x.who < 0);
-    for (const k of nearSet) if (!this.byPerson.has(k)) { const act = free.pop()!; act.who = k; act.clip = null; this.byPerson.set(k, act); }
+    // 離開近景、或身分換了（例如攤販收攤走回家，模型由 vendor 換成 man）的人放掉演員
+    for (const [k, act] of this.byPerson) if (!nearSet.has(k) || want.get(k) !== act.type) { act.who = -1; act.root.visible = act.hoe.visible = act.stool.visible = false; this.byPerson.delete(k); }
+    for (const k of nearSet) if (!this.byPerson.has(k)) {
+      const type = want.get(k)!;
+      const act = this.actors.find(x => x.who < 0 && x.type === type) ?? this.makeActor(type);
+      act.who = k; act.clip = null; act.dressed = ''; this.byPerson.set(k, act);
+    }
 
-    let nf = 0, nm = 0;
+    let nf = 0, nm = 0, nr = 0;
     const farScale = Math.max(1, Math.min(3, camDist / 300));   // 300 公尺內真實比例，之後跟著距離放大
+    const rideColors = RIDE_COLOR[this.era] ?? RIDE_COLOR[0];
     for (const [k, ps] of poses) {
       this.q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, ps.heading);
+      if (ps.ride) {
+        // 騎車：車身依年代與編號挑顏色，騎士穿這個人的上衣顏色。S6 起車子是 Blender 模型（戰後腳踏車、起飛偉士牌、繁華以後機車），
+        // 載入失敗才用方塊車（戰後腳踏車把車身壓扁成細車架）。
+        const sc = farScale, bike = this.era === 0;
+        const rk = this.rides.get(this.era === 0 ? 'bicycle' : this.era === 1 ? 'vespa' : 'scooter');
+        this.p.set(ps.x, ps.y, ps.z);
+        if (rk) {
+          this.m4.compose(this.p, this.q, this.s.set(sc, sc, sc));
+          for (const im of rk.meshes) im.setMatrixAt(rk.n, this.m4);
+          for (const im of rk.paint) im.setColorAt(rk.n, this.col.set(rideColors[hash2(k, this.era, 7) % rideColors.length]));
+          rk.n++;
+          this.p.y += rk.seat * sc;
+        } else {
+          this.m4.compose(this.p, this.q, this.s.set(sc * (bike ? 0.35 : 1), sc, sc));
+          this.rideBody.setMatrixAt(nr, this.m4);
+          this.rideBody.setColorAt(nr, this.col.set(rideColors[hash2(k, this.era, 7) % rideColors.length]));
+        }
+        this.m4.compose(this.p, this.q, this.s.set(sc, sc, sc));
+        this.rideMan.setMatrixAt(nr, this.m4);
+        this.rideMan.setColorAt(nr, this.col.set(clothesOf(this.era, k)[0]));
+        nr++; continue;
+      }
       const act = this.byPerson.get(k);
       if (act) {
         // 陰影只給最近的演員：每個演員的 11 個部位在陰影貼圖裡還要再畫一次
@@ -322,11 +632,14 @@ export class People {
       this.p.set(ps.x, ps.y, ps.z);
       if (this.mid.length && dist.get(k)! < MID_M) {
         this.m4.compose(this.p, this.q, this.s.set(1, 1, 1));
-        for (const im of this.mid) im.setMatrixAt(nm, this.m4);
+        // [舊代碼備查 2026-12-02] 原本只有一組：for (const im of this.mid) im.setMatrixAt(nm, …)；S6 依性別挑男、女簡模
+        const female = this.midSets.length > 1 && (k >= EXTRA_ID ? k % 2 === 1 : this.female ? this.female[k] === 1 : hash2(k, 0, 77) % 2 === 0);
+        const set = this.midSets[female ? 1 : 0];
+        for (const im of set.meshes) im.setMatrixAt(set.n, this.m4);
         const [sc, pc] = clothesOf(this.era, k);
-        for (const im of this.midShirt) im.setColorAt(nm, this.col2.set(sc));
-        for (const im of this.midPants) im.setColorAt(nm, this.col2.set(pc));
-        nm++;
+        for (const im of set.shirt) im.setColorAt(set.n, this.col2.set(sc));
+        for (const im of set.pants) im.setColorAt(set.n, this.col2.set(pc));
+        set.n++; nm++;
       } else {
         this.m4.compose(this.p, this.q, this.s.set(farScale, farScale, farScale));
         this.far.setMatrixAt(nf, this.m4);
@@ -336,8 +649,60 @@ export class People {
     }
     this.far.count = nf; this.far.instanceMatrix.needsUpdate = true;
     if (this.far.instanceColor) this.far.instanceColor.needsUpdate = true;
-    for (const im of this.mid) { im.count = nm; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
-    this.nearCount = this.byPerson.size; this.midCount = nm; this.visible = this.byPerson.size + nm + nf;
+    for (const set of this.midSets) {
+      for (const im of set.meshes) { im.count = set.n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+      set.n = 0;
+    }
+    for (const im of [this.rideBody, this.rideMan]) { im.count = nr; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+    for (const rk of this.rides.values()) {
+      for (const im of rk.meshes) { im.count = rk.n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+      rk.n = 0;
+    }
+    if (this.petTpl.size) this.updatePets(camera, dt);
+    this.nearCount = this.byPerson.size; this.midCount = nm; this.rideCount = nr; this.visible = this.byPerson.size + nm + nf + nr;
+  }
+
+  // easeMoves：起步停步過渡（SPEC V2.4 第 12.2.1 節，1× 與暫停時用）。
+  // 比喻：開車起步踩油門、到站前慢慢煞車，而不是瞬間從 0 變全速。
+  // 原理：每個人有一個「畫面位置」追著模擬的目標位置跑，速度受三個上限限制，取最小值：
+  //   1. 加速度上限：0.5 秒內從 0 加到巡航速度（a = 巡航速度 ÷ 0.5）。
+  //   2. 巡航速度：走路中就是這一趟的速度，不追趕。
+  //   3. 煞車上限 √(2·a·剩餘距離)：用等加速度公式 v² = 2·a·d 倒推「離目標這麼近時最多還能多快」，到站時速度剛好降到 0。
+  // 為什麼不用追趕：加速 0.5 秒會落後 0.25 秒的路（½·v·0.5），到站減速 0.5 秒剛好吃掉同樣 0.25 秒的路，兩者抵銷。
+  // 出發前若要轉超過約 40°，先原地轉身再起步；到站後轉向站位的面向。
+  // 落後超過 40 公尺（進出室內、讀檔）或從來沒走過（原地做事的人換站位）就直接換位，維持原本 1× 的行為。
+  // 自學關鍵字：kinematic equations、braking distance、rate limiter、angle wrapping。
+  private easeMoves(poses: Map<number, Pose>, dt: number): void {
+    for (const k of this.ease.keys()) if (!poses.has(k)) this.ease.delete(k);
+    for (const [k, ps] of poses) {
+      const e = this.ease.get(k);
+      if (!e) { this.ease.set(k, { x: ps.x, z: ps.z, v: 0, cruise: ps.speed, h: ps.heading, ride: !!ps.ride }); continue; }
+      const moving = ps.speed > 0.2;
+      if (moving) { e.cruise = ps.speed; e.ride = !!ps.ride; }
+      const dx = ps.x - e.x, dz = ps.z - e.z, dist = Math.hypot(dx, dz);
+      if (dist > SNAP_M || (e.cruise <= 0.2 && !moving)) {
+        e.x = ps.x; e.z = ps.z; e.v = moving ? ps.speed : 0; e.h = ps.heading; e.ride = !!ps.ride;
+        continue;   // 直接換位，pose 不變
+      }
+      if (dist < 0.02 && !moving) {
+        // 已經到站：慢慢轉向站位的面向，動作照站位的（聊天、顧攤…）
+        e.v = 0; e.h = turnToward(e.h, ps.heading, TURN_RATE * dt);
+        poses.set(k, { ...ps, heading: e.h });
+        continue;
+      }
+      // 還在路上：先轉身，再依三個上限決定這一幀的速度
+      const want = dist > 0.05 ? Math.atan2(dx, dz) : ps.heading;
+      e.h = turnToward(e.h, want, TURN_RATE * dt);
+      const acc = e.cruise / EASE_S;
+      const facing = Math.abs(angleDiff(e.h, want)) < 0.7;
+      const vCap = moving ? ps.speed : e.cruise;
+      e.v = (e.v < 0.2 && !facing) ? 0 : Math.min(e.v + acc * dt, vCap, Math.sqrt(2 * acc * dist));
+      const step = Math.min(dist, e.v * dt);
+      if (dist > 0) { e.x += dx / dist * step; e.z += dz / dist * step; }
+      const y = heightAt(this.map, e.x, e.z) + (ps.y - heightAt(this.map, ps.x, ps.z));
+      poses.set(k, { ...ps, x: e.x, y, z: e.z, heading: e.h, speed: e.v, ride: e.ride,
+        clip: e.v < 0.2 ? 'idle' : ps.clip === 'run' ? 'run' : WALK_LIKE.has(ps.clip) ? ps.clip : 'walk' });   // 牽狗、挑擔照原本的動作（S6）
+    }
   }
 
   // smoothPoses：把每個人的畫面位置朝目標推進，一幀最多走「步行速度 × dt」。
@@ -355,7 +720,8 @@ export class People {
       if (dist <= step || dist > 40) { d.x = ps.x; d.z = ps.z; continue; }
       d.x += dx / dist * step; d.z += dz / dist * step;
       poses.set(k, { ...ps, x: d.x, z: d.z, y: heightAt(this.map, d.x, d.z) + (ps.y - heightAt(this.map, ps.x, ps.z)),
-        heading: Math.atan2(dx, dz), clip: ps.speed > 4 ? 'run' : 'walk', speed: Math.max(ps.speed, 1.6) });
+        heading: Math.atan2(dx, dz), clip: ps.clip === 'run' ? 'run' : WALK_LIKE.has(ps.clip) ? ps.clip : 'walk', speed: Math.max(ps.speed, 1.6) });
+      // [舊代碼備查 2026-12-02] 原本 clip: ps.speed > 4 ? 'run' : 'walk'；V2.4 改成只有避難（walker 已標 run）才跑
     }
   }
 
@@ -378,16 +744,18 @@ export class People {
     act.root.position.set(ps.x, ps.y, ps.z);
     act.root.quaternion.copy(this.q);
     if (act.clip !== ps.clip) {
-      const next = act.acts[ps.clip];
+      // [舊代碼備查 2026-12-02] 原本 act.acts[ps.clip]（建立演員時就建好全部動作）；S6 改成用到才從動作庫建
+      const next = this.action(act, ps.clip);
       next.reset().play();
-      if (act.clip) act.acts[act.clip].crossFadeTo(next, 0.3, false); else next.setEffectiveWeight(1);
+      if (act.clip) this.action(act, act.clip).crossFadeTo(next, 0.3, false); else next.setEffectiveWeight(1);
       // 每個人的動作起點錯開，同一圈的人不會整齊劃一地動
       next.time = (act.who * 0.37) % next.getClip().duration;
       act.clip = ps.clip;
     }
     // 走路、跑步依速度調播放速度（真實步行約 1.4 公尺／秒），其他動作照原速
     const v = ps.speed;
-    act.mixer.timeScale = ps.clip === 'walk' ? Math.min(3, Math.max(0.6, v / 1.4)) : ps.clip === 'run' ? Math.min(3, Math.max(0.8, v / 4)) : 1;
+    // [舊代碼備查 2026-12-02] 原本只看 ps.clip === 'walk'；S6 牽狗、挑擔、牽小孩也照走路速度播
+    act.mixer.timeScale = WALK_LIKE.has(ps.clip) ? Math.min(3, Math.max(0.6, v / 1.4)) : ps.clip === 'run' ? Math.min(3, Math.max(0.8, v / 4)) : 1;
     act.mixer.update(dt);
     act.stool.visible = ps.clip === 'sit';
     if (act.stool.visible) { act.stool.position.set(ps.x, ps.y, ps.z); act.stool.quaternion.copy(this.q); }

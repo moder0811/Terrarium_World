@@ -2,12 +2,13 @@
 // 戲碼內容（誰、站哪、做什麼、行業怎麼換代）在 sim/vignettes.ts；這裡只負責擺道具、把演員交給 People 畫（三級 LOD 共用）。
 import * as THREE from 'three';
 import { CELL_M } from '../sim/consts.ts';
+import { NIGHT_MARKET } from '../sim/layout.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, type Town } from '../sim/town.ts';
 import { placeVignettes, sceneAt, type Scene, type Vignette } from '../sim/vignettes.ts';
 import type { Static } from '../sim/world.ts';
 import { GeoBuilder } from './houseKit.ts';
-import { EXTRA_ID, type People } from './people.ts';
+import { EXTRA_ID, type People, type ToyKind } from './people.ts';
 import { heightAt } from './terrain.ts';
 import { siteMatrix } from './town.ts';
 
@@ -45,7 +46,22 @@ const PROPS: Record<string, (g: GeoBuilder) => void> = {
   seafood: g => { g.box(0, 0, 0.0, 2.0, 0.9, 0.8, '#d8e8f0'); for (let i = 0; i < 5; i++) g.box(-0.8 + i * 0.4, 0.9, 0, 0.3, 0.1, 0.5, '#c87a6a'); g.box(0, 0, 3, 1.0, 0.7, 1.0, '#e8e2d6'); },
   footbath: g => { g.box(0, -0.2, 2.6, 4.2, 0.4, 1.4, '#8d877c'); g.box(0, 0.05, 2.6, 3.8, 0.1, 1.0, '#7ab8c8'); },
   farm: g => { for (let r = 0; r < 4; r++) g.box(0, -0.05, 1.5 + r * 0.6, 4.6, 0.15, 0.25, '#4f7a2e'); for (let i = 0; i < 8; i++) g.box(-2 + i * 0.55, 0.1, 1.5 + (i % 4) * 0.6, 0.15, 0.25, 0.15, '#f4f4f0'); },
-  hike: g => { g.box(-2, 0, 0, 0.12, 1.8, 0.12, '#7a5a3a'); g.box(-2, 1.5, 0, 0.9, 0.35, 0.05, '#e8e2d6'); },
+  // [舊代碼備查 2026-12-02] 登山客的路標：hike: g => { g.box(-2, 0, 0, 0.12, 1.8, 0.12, '#7a5a3a'); g.box(-2, 1.5, 0, 0.9, 0.35, 0.05, '#e8e2d6'); },
+  // 送牛奶（戰後）：腳踏車後座綁兩個鋁製牛奶桶，地上再放一桶
+  milkCart: g => {
+    g.box(1.6, 0.3, 1.0, 0.08, 0.6, 1.5, '#2d2d2d');
+    for (const z of [0.55, 0.95]) { g.box(1.6, 0.75, z, 0.32, 0.5, 0.32, '#c8ccd0'); g.box(1.6, 1.25, z, 0.2, 0.08, 0.2, '#9aa0a6'); }
+    g.box(0.9, 0, 1.6, 0.32, 0.5, 0.32, '#c8ccd0');
+  },
+  // 牧場鮮奶攤（起飛以後）：木頭攤子、白色保冷箱、一排玻璃瓶、乳牛花色的招牌
+  milkStand: g => {
+    g.box(0, 0, -0.2, 2.4, 0.9, 0.8, '#8a6a48');
+    g.box(-0.7, 0.9, -0.2, 0.8, 0.45, 0.6, '#f2f2f2');
+    for (let i = 0; i < 6; i++) g.box(0.1 + i * 0.18, 0.9, -0.2, 0.1, 0.3, 0.1, '#f4f4ec');
+    for (const x of [-1.1, 1.1]) g.box(x, 0, -0.55, 0.08, 2.2, 0.08, '#6a4a2a');
+    g.box(0, 2.2, -0.55, 2.4, 0.5, 0.06, '#f4f4f0');
+    for (const x of [-0.8, -0.1, 0.6]) g.box(x, 2.3, -0.52, 0.35, 0.25, 0.04, '#222222');
+  },
   banquet: g => { for (const z of [1.8, 4.2]) g.box(0, 0, z, 1.6, 0.75, 1.6, '#c0302a'); g.box(0, 3.0, 3, 5.0, 0.08, 4.4, '#e8e8e8'); for (const [x, z] of [[-2.4, 0.9], [2.4, 0.9], [-2.4, 5.1], [2.4, 5.1]]) g.box(x, 0, z, 0.08, 3.0, 0.08, '#d0d0d0'); },
 };
 
@@ -105,7 +121,7 @@ export class Vignettes {
         const x = c.x + a.x * cos + a.z * sin, z = c.z - a.x * sin + a.z * cos;
         // 說話的人輪流講（每 3 秒換一個），其他照劇本
         const clip = a.clip === 'talk' && (Math.floor(this.t / 3) + i) % 3 !== 0 ? 'idle' : a.clip;
-        people.extras.set(EXTRA_ID + c.v.id * 16 + i, { x, y: heightAt(this.map, x, z), z, heading: c.dir + a.face, clip, speed: 0 });
+        people.extras.set(EXTRA_ID + c.v.id * 16 + i, { x, y: heightAt(this.map, x, z), z, heading: c.dir + a.face, clip, speed: 0, model: a.model as ToyKind | undefined });
       });
     }
   }
@@ -126,8 +142,9 @@ export class Vignettes {
 // 警察沿士林大街來回巡邏；巡到哪，那附近的攤販就推著車往反方向跑，警察走過去之後再回來原位擺攤。
 export class PoliceChase {
   private t = 0;
-  private x0 = 112 * CELL_M; private x1 = 160 * CELL_M; private z = 202 * CELL_M;
-  vendors = [0, 1, 2, 3].map(i => ({ home: (116 + i * 11) * CELL_M, x: (116 + i * 11) * CELL_M, fleeing: false }));
+  // [舊代碼備查 2026-12-02] 原本寫死 V2.3 座標：x0 = 112、x1 = 160、z = 202 格，攤販在 116 + i × 11 格；改成跟著 layout 的 NIGHT_MARKET
+  private x0 = NIGHT_MARKET.x0 * CELL_M; private x1 = NIGHT_MARKET.x1 * CELL_M; private z = (NIGHT_MARKET.y + 0.5) * CELL_M;
+  vendors = [0, 1, 2, 3].map(i => { const x = this.x0 + (this.x1 - this.x0) * (0.08 + i * 0.23); return { home: x, x, fleeing: false }; });
   police = 0;
 
   // update：只在夜市時段演（傍晚 6 點到午夜）。
@@ -148,7 +165,7 @@ export class PoliceChase {
       const target = v.fleeing ? v.home - Math.sign(d || 1) * 16 : v.home;
       const step = (v.fleeing ? 5 : 1.2) * dt, gap = target - v.x;
       v.x += Math.abs(gap) < step ? gap : Math.sign(gap) * step;
-      const vz = this.z - 6;
+      const vz = this.z - 4;   // 攤車在北側攤位旁（V2.3 街寬 5 格時是 −6 公尺）
       const moving = Math.abs(gap) > 0.1;
       people.extras.set(id + 1 + i, { x: v.x, y: heightAt(map, v.x, vz), z: vz, heading: moving ? (gap > 0 ? Math.PI / 2 : -Math.PI / 2) : 0, clip: moving ? (v.fleeing ? 'run' : 'walk') : 'talk', speed: moving ? (v.fleeing ? 5 : 1.2) : 0 });
     });

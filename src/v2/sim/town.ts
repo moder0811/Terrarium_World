@@ -66,6 +66,7 @@ export function buildTown(map: TaipeiMap, g: RoadGraph): Town {
       if (map.land[i] === Land.Road || map.land[i] === Land.Sea || map.land[i] === Land.Beach || map.land[i] === Land.River) continue;
       if (lm.key === 'temple' || lm.key === 'tower101') map.land[i] = Land.Building;
       else if (lm.key === 'ntu') map.land[i] = Land.Park;
+      else if (lm.key === 'ranch') map.land[i] = Land.Grass;   // 牧場是草地（原本是山腳的稻田）
     }
   }
 

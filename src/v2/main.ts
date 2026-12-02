@@ -5,8 +5,9 @@ import { Act, ACT_NAMES, getStatic, SNAP_STRIDE } from './sim/world.ts';
 import { DISTRICTS } from './sim/layout.ts';
 import type { Chronicle } from './sim/events.ts';
 import { ERAS, eraOfYear, yearOf } from './sim/city.ts';
-import { detectQuality, QUALITY, Stage, type Quality } from './render/stage.ts';
+import { detectQuality, OVERVIEW_DIST, QUALITY, Stage, type Quality } from './render/stage.ts';
 import type { RosterEntry, ToMain, ToWorker } from './worker/protocol.ts';
+import { isFemaleName } from './render/people.ts';
 import { Wheel, type WheelItem } from '../ui/wheel.ts';
 import type { Quake } from './sim/disaster.ts';
 import { Sfx } from './render/sfx.ts';
@@ -79,7 +80,11 @@ worker.onmessage = (e: MessageEvent<ToMain>) => {
     else if (cur) interval = interval * 0.7 + (now - curAt) * 0.3;
     prev = cur ?? msg.people; prevTick = cur ? curTick : msg.tick;
     cur = msg.people; curTick = msg.tick; curAt = now; stepMs = msg.stepMs;
-    if (msg.roster) roster = msg.roster;
+    if (msg.roster) {
+      roster = msg.roster;
+      // 依名字決定男女（S6 玩具人物分男女模型），和年表、居民卡片上的名字一致
+      stage.people.female = Uint8Array.from(roster, r => (isFemaleName(r.name) ? 1 : 0));
+    }
     if (msg.street) stage.events.setEvents(msg.street);
     if (msg.quakes) onQuakes(msg.quakes, msg.tick);
     for (const c of msg.chron) addChron(c);
@@ -176,8 +181,9 @@ function runBench(now: number, dt: number): void {
   if (!bench) return;
   if (bench.t0 < 0) { if (cur) bench.t0 = now; else return; }   // 等第一張快照到了才開始
   const k = Math.min(1, (now - bench.t0) / bench.dur);
-  const z = 250 + (MAP_H * CELL_M - 350) * k;   // 北 → 南
-  stage.lookAt(MAP_W * CELL_M / 2 + Math.sin(k * 9) * 150, z, 500);
+  // [舊代碼備查 2026-12-02] V2.3：z = 250 + (地圖長 − 350) × k、左右擺 150 公尺、距離 500；V2.4 地圖只有 512 公尺見方，跟著縮小
+  const z = 40 + (MAP_H * CELL_M - 80) * k;   // 北 → 南
+  stage.lookAt(MAP_W * CELL_M / 2 + Math.sin(k * 9) * 60, z, 300);
   if (now - bench.t0 > 1000) {   // 頭一秒是暖機（著色器編譯、陰影貼圖配置），不計
     bench.times.push(dt);
     benchMax.calls = Math.max(benchMax.calls, stage.renderer.info.render.calls);
@@ -205,6 +211,7 @@ const wheelItems: WheelItem[] = [
   { key: 'weather', label: '天氣', icon: '☂' },
   { key: 'follow', label: '跟拍', icon: '◉' },
   { key: 'overview', label: '全景', icon: '◍' },
+  { key: 'gaze', label: '仰望', icon: '☾' },   // S7：鏡頭轉向天空看星星，再按一次回到原本的視角
   { key: 'log', label: '年表', icon: '☰' },
   { key: 'sound', label: '聲音', icon: '♪' },   // T6：音效開關
 ];
@@ -218,7 +225,9 @@ const wheel = new Wheel($('wheel'), wheelItems, key => {
   else if (key === 'follow') {
     if (stage.follow >= 0) { stage.follow = -1; toast('停止跟拍'); }
     else { stage.follow = stage.people.nearest(); toast(stage.follow >= 0 ? '跟拍最近的居民（再選一次停止）' : '附近沒有人可以跟拍，先拉近一點'); }
-  } else if (key === 'overview') { stage.follow = -1; stage.lookAt(MAP_W * CELL_M / 2, MAP_H * CELL_M / 2, 5200); }
+  // [舊代碼備查 2026-12-02] 原本全景距離 5200（V2.3 看玻璃球），V2.4 全景是剛好看完整座模型台
+  } else if (key === 'gaze') { stage.follow = -1; intro = null; toast(stage.toggleGaze() ? '仰望：拖曳畫面轉方向，再按一次回來' : '回到原本的視角');
+  } else if (key === 'overview') { stage.follow = -1; stage.lookAt(MAP_W * CELL_M / 2, MAP_H * CELL_M / 2, OVERVIEW_DIST); }
   else if (key === 'log') $('logSheet').hidden = !$('logSheet').hidden;
   else if (key === 'jumpEra') { send({ type: 'jumpEra' }); toast('快轉到下一個年代（幾秒）'); }
   else if (key === 'sound') { sfx.muted = !sfx.muted; toast(sfx.muted ? '音效關閉' : '音效開啟'); }
@@ -359,7 +368,7 @@ function busiestSpot(a: Int32Array): THREE.Vector3 {
   }
   let best: [number, number, number] | null = null;
   for (const c of count.values()) if (!best || c[0] > best[0]) best = c;
-  if (!best) return new THREE.Vector3(560, 0, 810);
+  if (!best) return new THREE.Vector3(MAP_W * CELL_M / 2, 0, MAP_H * CELL_M / 2);   // [舊代碼備查 2026-12-02] 原本 (560, 0, 810)，V2.3 的士林
   const x = best[1] / best[0] / FP * CELL_M, z = best[2] / best[0] / FP * CELL_M;
   return new THREE.Vector3(x, 0, z);
 }
@@ -398,7 +407,11 @@ function frame(now: number): void {
     stage.setTime(FIXED_HOUR >= 0 ? FIXED_HOUR * TICKS_PER_DAY / 24 : prevTick + (curTick - prevTick) * a);
     stage.events.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now);   // 街頭事件的主角與臨時演員（T5）
     stage.disaster.update(stage.people, cur, prevTick + (curTick - prevTick) * a, now); // 地震的傷者、救護車、煙塵（T6，要在 events 之後，才不會被清掉）
-    stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval, SPEEDS[speedIdx][1] <= 1);
+    // 移動呈現（SPEC V2.4 第 12.2.1 節）：觀察檔用平滑換位；1× 與暫停用起步停步過渡；更快的檔位直接照內插畫
+    // [舊代碼備查 2026-12-02] 原本 1× 以下都開平滑換位：stage.people.update(..., interval, SPEEDS[speedIdx][1] <= 1);
+    //   1× 時平滑換位會以「速度 × 1.3 + 1」追趕落後的畫面位置，看起來像突然加速，所以改成只在觀察檔開。
+    const spd = SPEEDS[speedIdx][1];
+    stage.people.update(prev, cur, a, stage.camera, stage.distance(), interval, spd > 0 && spd < 1 ? 'smooth' : spd <= 1 ? 'ease' : 'raw');
   }
   // 車流與捷運：暫停時停住；快轉時跟著加快，但最多 4 倍（再快只會變成一片殘影）
   // 觀察檔時車流照 1 倍跑（再慢車子會像停著）
@@ -409,6 +422,8 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+// 除錯用（開發者模式）：手動推進一幀但不排下一幀。內建瀏覽器窗格在背景時 requestAnimationFrame 會停，效能測試用它驅動畫面
+if (DEV) (window as unknown as { __frame: () => void }).__frame = () => { const raf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0; try { frame(performance.now()); } finally { window.requestAnimationFrame = raf; } };
 
 // perfPanel：開發者模式的效能面板。
 let perfAt = 0;
@@ -421,7 +436,7 @@ function perfPanel(): void {
   const info = stage.renderer.info.render, c = stage.renderer.domElement;
   el.textContent = [
     `FPS ${(1000 / avg).toFixed(1)}（${avg.toFixed(1)} ms）  ${c.width}×${c.height}  畫質${QUALITY[stage.quality].label}`,
-    `draw call ${info.calls}  三角面 ${(info.triangles / 1000).toFixed(0)}k  居民 近 ${stage.people.nearCount}／中 ${stage.people.midCount}／共 ${stage.people.visible}  精模街屋 ${stage.near.active}`,
+    `draw call ${info.calls}  三角面 ${(info.triangles / 1000).toFixed(0)}k  居民 近 ${stage.people.nearCount}／中 ${stage.people.midCount}／騎車 ${stage.people.rideCount}／共 ${stage.people.visible}  精模街屋 ${stage.near.active}`,
     `視角 ${stage.micro > 0.5 ? '微縮' : stage.distance() > 300 ? '城市' : '街景'}  移軸 ${stage.tiltK.toFixed(2)}`,
     `建築重建分塊累計 ${rebuilt}  模擬 ${stepMs.toFixed(3)} ms/tick  速度 ${SPEEDS[speedIdx][0]}  地圖建置 ${buildMs.toFixed(0)} ms`,
     `鏡頭距離 ${stage.distance().toFixed(0)} m  目標 (${stage.controls.target.x.toFixed(0)}, ${stage.controls.target.z.toFixed(0)})`,

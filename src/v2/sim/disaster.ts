@@ -6,7 +6,7 @@
 import { hash2 } from '../../sim/rng.ts';
 import { FP, TICKS_PER_DAY, TICKS_PER_HOUR } from './consts.ts';
 import { RENOV_DAYS } from './city.ts';
-import { addChronicle, placeName, timeText } from './events.ts';
+import { addChronicle, placeName, react, timeText } from './events.ts';
 import { Use } from './town.ts';
 import { Act, go, type Person, type Static, type World } from './world.ts';
 
@@ -205,8 +205,13 @@ export function hurtStep(st: Static, w: World, p: Person): boolean {
 }
 
 // disasterTick：每個 tick 檢查進行中的地震有沒有要寫年表的節點（只看最近幾次，平常幾乎不花時間）。
-export function disasterTick(w: World): void {
+// S5：避難結束後的 2 小時內，倒塌的房子附近 40 公尺的居民會反應一次（好奇的人走到瓦礫前看 10–20 分鐘）。
+//   SPEC V2.4 第 8.5 節寫「震後頭兩小時」，但倒塌範圍裡的人都在避難處待 FLEE_H（3）小時，
+//   所以改成「避難結束後的兩小時」，回家路上經過瓦礫的人才會停下來看。
+// [舊代碼備查 2026-12-02] 原本是 disasterTick(w: World)，S5 要查建築位置所以多傳 st
+export function disasterTick(st: Static, w: World): void {
   for (const q of w.quakes) {
+    if (q.collapsed.length && w.tick >= q.tick + FLEE_H * H && w.tick < q.tick + (FLEE_H + 2) * H) rubberneck(st, w, q);
     if (q.stage === 0 && w.tick >= q.tick + RESCUE_H * H) {
       q.stage = 1; w.disVer++;
       if (q.hurt.length) addChronicle(w, 'quake:rescue', `救護車把 ${q.hurt.length} 位傷者載到臨時救護站，大家輕傷，休息一天就能回家`, q.id, q.hurt.slice(0, 12), q.shelter);
@@ -225,6 +230,28 @@ export function disasterTick(w: World): void {
       q.fx = (q.fx ?? 0) | 4; w.disVer++;
       addChronicle(w, 'quake:road', `工程車清走倒在馬路上的瓦礫，${q.blocked.length} 處道路恢復通行`, -1, [], q.blocked[0], q.id);
     }
+  }
+}
+
+// rubberneck：倒塌的房子附近 40 公尺內、醒著、沒在忙特別的事、還沒對這次地震反應過的居民，反應一次（events.ts 的 react）。
+// 圍觀的對象是離他最近的那棟瓦礫，看 10–20 分鐘；每棟瓦礫最多 WATCH_MAX 人。
+function rubberneck(st: Static, w: World, q: Quake): void {
+  const sites = st.town.sites;
+  const watchers = new Map<number, number>();
+  for (const p of w.people) if (p.act === Act.Watch) watchers.set(p.at, (watchers.get(p.at) ?? 0) + 1);
+  for (const p of w.people) {
+    if (p.seen === q.id || p.evt >= 0 || p.act === Act.Sleep || p.act === Act.Hurt || p.act === Act.Flee || p.act === Act.Watch) continue;
+    let best = -1, bd = Infinity;
+    for (const i of q.collapsed) {
+      if (w.ruin[i] !== 2) continue;
+      const s = sites[i], dx = p.x / FP - (s.x + s.w / 2), dy = p.y / FP - (s.y + s.d / 2), d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = i; }
+    }
+    if (best < 0) continue;
+    const distM = Math.sqrt(bd) * 4;
+    if (distM > 40) continue;
+    const how = react(w, p, q.id, best, distM, watchers.get(best) ?? 0, w.tick + 5);
+    if (how === 'watch') watchers.set(best, (watchers.get(best) ?? 0) + 1);
   }
 }
 

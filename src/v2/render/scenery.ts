@@ -1,14 +1,15 @@
 // 借景地標（2026-12-02）：圓山飯店、中正紀念堂。只是畫面上的景，不是模擬裡的建築（居民不會走進去、地震不會倒）。
 // 比喻：模型台邊上擺的兩座大模型，讓人一眼認出「這是台北」，但不佔小鎮的地塊。
 // 為什麼不加進 LANDMARKS：那會改變城鎮生成（地塊、路網、場景單元的位置），既有測試鎖住的數量會跟著變。
-// 位置挑地圖上的空地：圓山飯店在基隆河北岸、士林南邊；中正紀念堂在大安西邊的空地。依年份出現（1973、1980）。
+// 位置挑地圖上的空地（見下方 SPOTS，V2.4 重新擺位）。依年份出現（1973、1980）。
 import * as THREE from 'three';
 import { CELL_M } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { GeoBuilder } from './houseKit.ts';
 import { heightAt } from './terrain.ts';
 
-interface Spot { key: string; name: string; x: number; z: number; from: number; rotY: number; build: (g: GeoBuilder) => void }
+// scale：整座模型等比例縮放（V2.4 模型台變小後加入）
+interface Spot { key: string; name: string; x: number; z: number; from: number; rotY: number; scale: number; build: (g: GeoBuilder) => void }
 
 // grandHotel：圓山飯店。紅柱黃瓦的宮殿式大樓：石砌台基、紅色主樓、三層金黃色廡殿屋頂，左右兩翼較矮。
 function grandHotel(g: GeoBuilder): void {
@@ -56,11 +57,14 @@ function cksMemorial(g: GeoBuilder): void {
 }
 
 // 借景佔用的格子範圍 [x0, y0, x1, y1]（town.ts 種樹時跳過，免得樹從廣場、屋頂長出來）
-export const SCENERY_RECTS: [number, number, number, number][] = [[77, 215, 95, 225], [20, 278, 72, 308]];
+// V2.4 模型台（SPEC 第 3.1 節）：圓山飯店在基隆河北岸、士林東邊的圓山上；中正紀念堂放在南緣當天際線（台大東邊）。
+// 兩座都照原本的模型縮小（scale），不然在 512 公尺見方的模型台上會太大：中正紀念堂原寸 200 × 110 公尺。
+// [舊代碼備查 2026-12-02] V2.3：圓山飯店 (86, 220) 格、範圍 [77,215,95,225]；中正紀念堂 (46, 293) 格、範圍 [20,278,72,308]，都是原寸
+export const SCENERY_RECTS: [number, number, number, number][] = [[107, 70, 117, 75], [74, 113, 98, 127]];
 
 const SPOTS: Spot[] = [
-  { key: 'grandhotel', name: '圓山飯店', x: 86 * CELL_M, z: 220 * CELL_M, from: 1973, rotY: 0, build: grandHotel },
-  { key: 'cks', name: '中正紀念堂', x: 46 * CELL_M, z: 293 * CELL_M, from: 1980, rotY: 0, build: cksMemorial },
+  { key: 'grandhotel', name: '圓山飯店', x: 112 * CELL_M, z: 72.5 * CELL_M, from: 1973, rotY: 0, scale: 0.7, build: grandHotel },
+  { key: 'cks', name: '中正紀念堂', x: 86 * CELL_M, z: 120 * CELL_M, from: 1980, rotY: 0, scale: 0.45, build: cksMemorial },
 ];
 
 export class Scenery {
@@ -76,6 +80,7 @@ export class Scenery {
       // 放在中心點的地面高度；台基與廣場往下埋 1–2 公尺，緩坡上不會懸空
       mesh.position.set(spot.x, heightAt(map, spot.x, spot.z), spot.z);
       mesh.rotation.y = spot.rotY;
+      mesh.scale.setScalar(spot.scale);
       mesh.name = spot.name; mesh.visible = false;
       this.group.add(mesh); this.items.push({ spot, mesh });
     }

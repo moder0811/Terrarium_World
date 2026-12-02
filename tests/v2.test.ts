@@ -28,7 +28,9 @@ describe('V2 地圖', () => {
     expect(DISTRICTS.reduce((s, d) => s + d.homeShare, 0)).toBe(100);
   });
 
-  it('地形高度：海在海平面以下、最高峰在 400 公尺內、大安平地在 1–30 公尺', () => {
+  // [2026-12-02 使用者同意修改] V2.4 模型台的火山約 122 公尺：最高峰下限由 200 公尺改成 100 公尺，上限 400 公尺不變
+  // [2026-12-02 使用者再次同意修改] 縮小山的規模（山腳改小牧場）：最高峰下限由 100 公尺改成 40 公尺，上限不變
+  it('地形高度：海在海平面以下、最高峰在 40–400 公尺、大安平地在 1–30 公尺', () => {
     const m = generateMap();
     let max = -Infinity, flat = 0, daan = 0;
     const d0 = DISTRICTS.findIndex(d => d.key === 'daan');
@@ -37,7 +39,9 @@ describe('V2 地圖', () => {
       max = Math.max(max, m.h[i]);
       if (m.district[i] === d0) { daan++; if (m.h[i] >= 1000 && m.h[i] <= 30000) flat++; }
     }
-    expect(max).toBeGreaterThan(200_000);   // 陽明山要有山的樣子
+    // [舊測試備查 2026-12-02] 原本 expect(max).toBeGreaterThan(200_000);（V2.3 大地圖）
+    // [舊測試備查 2026-12-02] V2.4 S3 版本 expect(max).toBeGreaterThan(100_000);
+    expect(max).toBeGreaterThan(40_000);   // 陽明山要有山的樣子
     expect(max).toBeLessThan(400_000);
     expect(flat / daan).toBeGreaterThan(0.95);
   });
@@ -235,17 +239,19 @@ describe('V2 場景單元（T4）', () => {
   const st = getStatic();
   const vs = placeVignettes(st);
 
-  it('50 個角落：大安 20、士林 20、海岸與陽明山合計 10；每棟建築最多一個、彼此至少隔 6 格', () => {
+  // [2026-12-02 使用者同意修改] V2.4 模型台：總數維持 50，配額改成士林 22、大安 18、海岸與陽明山合計 10，間隔由 6 格改成 4 格。
+  // [舊測試備查 2026-12-02] 原本：大安 20、士林 20、海岸與陽明山合計 10；間隔 toBeGreaterThanOrEqual(36)（6 格）
+  it('50 個角落：士林 22、大安 18、海岸與陽明山合計 10；每棟建築最多一個、彼此至少隔 4 格', () => {
     expect(vs.length).toBe(50);
     const count = (a: string) => vs.filter(v => v.area === a).length;
-    expect(count('daan')).toBe(20);
-    expect(count('shilin')).toBe(20);
+    expect(count('daan')).toBe(18);
+    expect(count('shilin')).toBe(22);
     expect(count('coast') + count('mountain')).toBe(10);
     expect(new Set(vs.map(v => v.site)).size).toBe(50);
     for (const a of vs) for (const b of vs) {
       if (a === b) continue;
       const A = st.town.sites[a.site], B = st.town.sites[b.site];
-      expect((A.x - B.x) ** 2 + (A.y - B.y) ** 2).toBeGreaterThanOrEqual(36);
+      expect((A.x - B.x) ** 2 + (A.y - B.y) ** 2).toBeGreaterThanOrEqual(16);
     }
   });
 

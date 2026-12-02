@@ -4,12 +4,15 @@
 // 角色是「臨時演員」（不進模擬、不進存檔），由畫面層依這裡給的站位與動作畫出來；同一個角落每次看到的都一樣（全用雜湊）。
 import { hash2 } from '../../sim/rng.ts';
 import { DISTRICTS } from './layout.ts';
+import { shopName } from './shops.ts';
 import { Use } from './town.ts';
 import type { Static } from './world.ts';
 
-export type Clip = 'walk' | 'run' | 'idle' | 'talk' | 'hoe' | 'sit';
+// [舊代碼備查 2026-12-02] 原本只有 'walk' | 'run' | 'idle' | 'talk' | 'hoe' | 'sit'；送牛奶要挑擔（carry，S6 的動作庫已經有）
+export type Clip = 'walk' | 'run' | 'idle' | 'talk' | 'hoe' | 'sit' | 'carry';
 // 一個角色：區域座標（公尺，原點在店門口往街上 2 公尺處，+Z 是朝街的方向，+X 是面向街時的左手邊）、面向（弧度，0 = 朝街）、動作、身分
-export interface Actor { role: string; x: number; z: number; face: number; clip: Clip }
+// model：指定用哪一種玩具人物（render/people.ts 的 TOY_CAST，例如 'child'）；沒指定就依編號輪流（2026-12-02 加，小孩不能畫成大人）
+export interface Actor { role: string; x: number; z: number; face: number; clip: Clip; model?: string }
 export interface Scene {
   name: string;          // 這個年代的行業／戲碼名稱
   actors: Actor[];
@@ -50,7 +53,9 @@ export const TEMPLATES: Template[] = [
         why: ['戰後街上最快的交通工具就是三輪車', '計程車越來越多，三輪車漸漸被淘汰', '繁華年代機場和車站外常見不跳表的野雞車', '捷運通了，計程車改在站外排班', '手機一掃就能借車，短程不用再攔計程車'][era] } };
   } },
   { key: 'store', areas: ['daan', 'shilin', 'coast', 'mountain'], hours: [6, 24], scene: (era, h) => {
-    const name = E(era, ['柑仔店', '柑仔店', '便利商店', '便利商店', '便利商店']);
+    // [舊代碼備查 2026-12-02] 原本直接寫 E(era, ['柑仔店', '柑仔店', '便利商店', '便利商店', '便利商店'])；
+    //   S8 店名改由店家種類表提供（sim/shops.ts，SPEC V2.4 第 12.3.1 節：和行業換代共用同一張表）
+    const name = era >= 2 ? shopName('conv') : shopName('grocery');
     return { name, prop: era >= 2 ? 'conv' : 'grocery',
       actors: [{ role: era >= 2 ? '店員' : '老闆娘', x: 0, z: -1.2, face: 0, clip: 'talk' }, { role: '客人', x: 0.3, z: 0.6, face: Math.PI, clip: 'idle' },
         ...(era <= 1 ? [{ role: '小孩', x: -1.2, z: 0.4, face: Math.PI - 0.4, clip: 'idle' as Clip }] : [])],
@@ -93,7 +98,8 @@ export const TEMPLATES: Template[] = [
     name: '巷口麻將', prop: 'table',
     actors: [...ring(4, 0.85, 1.6, 'sit', '牌友'), { role: '看牌的人', x: 1.6, z: 2.6, face: -2.4, clip: 'talk' }],
     card: { who: nameOf(h, '媽媽'), what: '四個人在巷口搓麻將，旁邊有人出主意', why: era <= 2 ? '眷村裡的媽媽們下午最常聚在一起打牌' : '老鄰居還是習慣聚在巷口打牌' } }) },
-  { key: 'chess', areas: ['daan', 'shilin', 'mountain'], hours: [8, 18], scene: (_era, h) => ({
+  // [舊代碼備查 2026-12-02] 原本 areas 含 'mountain'：山區只有 4 個角落，輪替排在後面的鮮奶攤永遠輪不到；下象棋留在城裡
+  { key: 'chess', areas: ['daan', 'shilin'], hours: [8, 18], scene: (_era, h) => ({
     name: '下棋的阿伯', prop: 'table',
     actors: [{ role: '阿伯', x: -0.6, z: 1.6, face: Math.PI / 2, clip: 'sit' }, { role: '阿伯', x: 0.6, z: 1.6, face: -Math.PI / 2, clip: 'sit' }, { role: '圍觀的人', x: 0, z: 2.6, face: Math.PI, clip: 'talk' }, { role: '圍觀的人', x: 1.2, z: 2.4, face: -2.4, clip: 'idle' }],
     card: { who: nameOf(h, '阿伯'), what: '樹下下象棋，旁邊的人比下棋的人還激動', why: '退休的長輩每天固定在這裡殺幾盤' } }) },
@@ -122,10 +128,16 @@ export const TEMPLATES: Template[] = [
     name: era >= 2 ? '採海芋' : '種蓬萊米', prop: 'farm',
     actors: [{ role: era >= 2 ? '遊客' : '農夫', x: -1.5, z: 2, face: Math.PI, clip: 'hoe' }, { role: '農夫', x: 1.2, z: 2.6, face: Math.PI, clip: 'hoe' }, { role: '農夫', x: 0, z: 1.2, face: 0.4, clip: 'talk' }],
     card: { who: nameOf(h, '伯'), what: era >= 2 ? '海芋季，遊客下田自己採' : '彎腰在田裡插秧除草', why: era >= 2 ? '竹子湖從蓬萊米田改種海芋，每年春天都有海芋季' : '竹子湖是蓬萊米的故鄉，戰後還是一片稻田' } }) },
-  { key: 'hike', areas: ['mountain'], hours: [7, 16], scene: (_era, h) => ({
-    name: '登山客', prop: 'hike',
-    actors: [{ role: '登山客', x: 0, z: 1, face: 0.3, clip: 'talk' }, { role: '登山客', x: 1, z: 1.6, face: -2.5, clip: 'idle' }, { role: '登山客', x: -1, z: 1.8, face: 2.5, clip: 'sit' }],
-    card: { who: nameOf(h, '大哥'), what: '爬到半路停下來休息喝水', why: '假日的陽明山步道總是很多人' } }) },
+  // [舊代碼備查 2026-12-02] 原本是「登山客」：三個人站在斜坡上休息（prop 'hike'，一根路標）。只有三個人、沒有步道，看起來很簡陋；
+  //   使用者決定縮小山的規模，改成山腳小牧場送下來的鮮奶攤。
+  //   { key: 'hike', areas: ['mountain'], hours: [7, 16], scene: … name: '登山客', prop: 'hike', 三個登山客 talk / idle / sit }
+  { key: 'milk', areas: ['mountain'], hours: [6, 12], scene: (era, h) => ({
+    name: era >= 2 ? '牧場鮮奶攤' : '送牛奶', prop: era >= 2 ? 'milkStand' : 'milkCart',
+    actors: era >= 2
+      ? [{ role: '牧場主人', x: 0, z: -0.6, face: 0, clip: 'talk', model: 'man' }, { role: '客人', x: -0.6, z: 1.2, face: Math.PI, clip: 'idle', model: 'woman' }, { role: '小孩', x: 0.5, z: 1.4, face: Math.PI + 0.3, clip: 'idle', model: 'child' }]
+      : [{ role: '送牛奶的', x: 0.6, z: 1.2, face: -1.6, clip: 'carry', model: 'man' }, { role: '主婦', x: -0.6, z: 0.4, face: 1.5, clip: 'talk', model: 'woman' }],
+    card: { who: nameOf(h, era >= 2 ? '老闆' : '伯'), what: era >= 2 ? '山腳牧場自己擠的鮮奶，裝玻璃瓶冰著賣' : '天剛亮就把一桶桶鮮奶從牧場送下山',
+      why: era >= 2 ? '假日上山的人順路買一瓶，也能去旁邊的牧場看牛' : '那時候沒有冰箱，牛奶要一早送到、當天喝完' } }) },
   { key: 'banquet', areas: ['shilin', 'daan'], hours: [17, 22], scene: (_era, h) => ({
     name: '流水席', prop: 'banquet',
     actors: [...ring(4, 0.9, 1.8, 'sit', '吃辦桌的人'), ...ring(4, 0.9, 4.2, 'sit', '吃辦桌的人'), { role: '總舖師', x: 2.4, z: 3, face: -1.6, clip: 'talk' }],
@@ -133,13 +145,16 @@ export const TEMPLATES: Template[] = [
 ];
 
 const AREA_OF: Record<string, Area> = { daan: 'daan', xinyi: 'daan', shilin: 'shilin', tianmu: 'shilin', caoshan: 'mountain', village: 'coast' };
-// 每個區域要幾個角落（SPEC 6.2：大安、士林各 20，海岸與陽明山合計 10）
-const QUOTA: Record<Area, number> = { daan: 20, shilin: 20, coast: 6, mountain: 4 };
+// 每個區域要幾個角落（SPEC V2.4 第 6.2 節，使用者 2026-12-02 同意）：共 50 個，士林主舞台 22、大安 18、海岸 6、陽明山 4
+// [舊代碼備查 2026-12-02] 原本 { daan: 20, shilin: 20, coast: 6, mountain: 4 }、角落間隔至少 6 格：
+//   V2.4 模型台地圖縮小後，間隔 6 格最多只擺得下 36 個；間隔改 4 格（16 公尺），士林最多 22 個
+const QUOTA: Record<Area, number> = { daan: 18, shilin: 22, coast: 6, mountain: 4 };
+const MIN_GAP = 4;   // 兩個角落的建築至少隔幾格
 
 export interface Vignette { id: number; tpl: number; site: number; area: Area; h: number }
 
 let PLACED: Vignette[] | null = null;
-// placeVignettes：把 50 個角落放到各區的建築門口（開局就有的店家、住家、工坊；同一棟只放一個、彼此至少隔 6 格）。
+// placeVignettes：把 50 個角落放到各區的建築門口（開局就有的店家、住家、工坊；同一棟只放一個、彼此至少隔 MIN_GAP 格）。
 // 範本依區域可用的種類依序輪替。結果每局一樣（只用雜湊排序建築）。
 export function placeVignettes(st: Static): Vignette[] {
   if (PLACED) return PLACED;
@@ -152,7 +167,7 @@ export function placeVignettes(st: Static): Vignette[] {
     let k = 0;
     for (const [s, i] of sites) {
       if (k >= QUOTA[area]) break;
-      if (out.some(v => { const o = st.town.sites[v.site]; return (o.x - s.x) * (o.x - s.x) + (o.y - s.y) * (o.y - s.y) < 36; })) continue;
+      if (out.some(v => { const o = st.town.sites[v.site]; return (o.x - s.x) * (o.x - s.x) + (o.y - s.y) * (o.y - s.y) < MIN_GAP * MIN_GAP; })) continue;
       // 範本依序輪替：每一區先把能用的種類各用一次，再重複（同一區不會全是同一種）
       out.push({ id: out.length, tpl: tpls[k % tpls.length], site: i, area, h: hash2(i, 2, 93) });
       k++;

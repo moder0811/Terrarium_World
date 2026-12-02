@@ -142,17 +142,27 @@ function placeOf(st: Static, w: World, place: Place, h: number, recent: Set<numb
   const open101 = year >= LANDMARKS.find(l => l.key === 'tower101')!.open;
   if (place === 'tower101' && open101) return L.tower101;
   if (place === 'plaza') return open101 ? L.tower101 : L.temple;
+  // firstFresh：依雜湊起點往後找第一棟最近沒出過事的；全都出過事回傳 −1
+  const firstFresh = (ids: number[]) => { for (let k = 0; k < ids.length; k++) { const i = ids[(h + k * 7919) % ids.length]; if (!recent.has(i)) return i; } return -1; };
   if (place === 'school') {
+    // [舊代碼備查 2026-12-02] 原本 if (ok.length) return ok[h % ok.length];：學校不看冷卻，同一所學校可能連兩天出事
     const ok = st.schools.filter(i => i >= 0 && w.ruin[i] !== 2);
-    if (ok.length) return ok[h % ok.length];
+    const i = firstFresh(ok);
+    if (i >= 0) return i;
   }
   const use = place === 'house' ? Use.House : Use.Shop;
-  const pool = sites.map((s, i) => [s, i] as const).filter(([s, i]) => w.style[i] >= 0 && s.use === use && s.era0 === 0 && w.ruin[i] !== 2
+  // area：這一區開局就有、沒倒的建築（山上限草山、漁港限漁村）
+  const area = sites.map((s, i) => [s, i] as const).filter(([s, i]) => w.style[i] >= 0 && s.era0 === 0 && w.ruin[i] !== 2
     && (place !== 'mountain' || DISTRICTS[s.district].key === 'caoshan') && (place !== 'harbor' || DISTRICTS[s.district].key === 'village'));
+  const pool = area.filter(([s]) => s.use === use).map(([, i]) => i);
   if (!pool.length) return L.qingtiangang;
-  // 依雜湊起點往後找第一棟最近沒出過事的；全都出過事就用起點那棟
-  for (let k = 0; k < pool.length; k++) { const i = pool[(h + k * 7919) % pool.length][1]; if (!recent.has(i)) return i; }
-  return pool[h % pool.length][1];
+  // 先找同用途的；都在冷卻中就退到同一區的住家或店家（V2.4 模型台的漁村、草山各只有 1 間店，
+  // 「漁獲豐收」會隔 3 天又落在同一間，違反 COOL_SITE）
+  // [舊代碼備查 2026-12-02] 原本同用途都出過事就直接 return pool[h % pool.length][1]（用起點那棟）
+  const i = firstFresh(pool);
+  if (i >= 0) return i;
+  const j = firstFresh(area.filter(([s]) => s.use === Use.House || s.use === Use.Shop).map(([, k]) => k));
+  return j >= 0 ? j : pool[h % pool.length];
 }
 
 // mood：開頭那筆的情境（季節 × 時段 × 天氣），一半的事件會加上，例如「雷陣雨剛停的傍晚，」。
@@ -216,9 +226,76 @@ export function eventsDay(st: Static, w: World): void {
   w.plans.sort((a, b) => a.start - b.start || a.type - b.type);
 }
 
-// eventsTick：每個 tick 檢查有沒有事件要開始或收尾（只看清單頭尾，平常幾乎不花時間）。
+// ===== 事件連動（S5，SPEC V2.4 第 8.5 節）=====
+// 比喻：街上有人吵架，附近的人會停下來看一眼；愛湊熱鬧的人走過去圍觀，膽小的人躲回屋裡；吵完了大家散開。
+// 性格由編號雜湊決定（不耗亂數流，確定性不變）：四成好奇、三成五普通、兩成五膽小。
+export const Temper = { Curious: 0, Normal: 1, Timid: 2 } as const;
+export function temperOf(id: number): number {
+  const h = hash2(id, 0, 301) % 100;
+  return h < 40 ? Temper.Curious : h < 75 ? Temper.Normal : Temper.Timid;
+}
+const NEAR_M = 15, FAR_M = 40;   // 15 公尺內一定轉頭看；40 公尺內才有反應
+export const WATCH_MAX = 12;     // 每件事最多幾位真正的居民圍觀（不夠的由畫面用臨時演員補）
+
+// react：一位居民對一個現場（事件或倒塌的房子）的反應。key 是事件或地震的編號，同一件事只反應一次。
+//   好奇：還有名額就走過去圍觀到 until（之後 0–4 個 tick 內陸續散開，約 10 遊戲分鐘）；名額滿了就轉頭看。
+//   普通：轉頭看一個 tick（2 遊戲分鐘），走路中的人這段時間停下腳步。
+//   膽小：15 公尺內也會轉頭看；更遠就避開：在戶外做事、逛街的人回屋裡待半小時（走路中的人照常走，繞路留待之後）。
+// 回傳 'watch' | 'look' | 'avoid' | ''（測試用）。
+export function react(w: World, p: World['people'][number], key: number, site: number, distM: number, watchers: number, until: number): string {
+  p.seen = key;
+  const tp = temperOf(p.id);
+  if (tp === Temper.Curious && watchers < WATCH_MAX) {
+    go(p, site, Act.Watch, until + hash2(p.id, key, 302) % 5);
+    return 'watch';
+  }
+  if (tp !== Temper.Timid || distM <= NEAR_M) {
+    p.look = site; p.lookUntil = w.tick + 1;
+    return 'look';
+  }
+  if (p.ri < 0 && (p.act === Act.Leisure || p.act === Act.Chore || p.act === Act.Work)) {
+    // 在店裡上班的人躲回店裡（同一棟，室內）；逛街、做家事的人回家
+    go(p, p.act === Act.Work ? p.at : p.home, Act.Idle, w.tick + H / 2);
+    return 'avoid';
+  }
+  return '';
+}
+
+// reactLog：測試用的觀察點（誰對哪件事有什麼反應）；遊戲裡不設，不影響模擬。
+export const reactLog: { fn?: (p: number, e: number, how: string) => void } = {};
+
+// reactTick：每個 tick 讓進行中的街頭事件附近 40 公尺內、醒著、還沒反應過的居民反應一次。
+// 事件主角、睡著、受傷、避難、已經在圍觀的人不算。cost：進行中的事件 × 600 人，平常只有 0–2 件，很便宜。
+// 效能（2026-12-02 量到模擬慢了 57%，T3 的 101 測試跑超過 60 秒）：先用方框排除太遠的人、用距離平方比較，
+//   圍觀人數等到真的有人要走過去才數。
+// [舊代碼備查 2026-12-02] 第一版每個事件每 tick 先數一遍圍觀人數，再對每個人開根號算距離：
+//   let watchers = 0; for (const p of w.people) if (...) watchers++;
+//   for (const p of w.people) { ...; const distM = Math.sqrt(dx * dx + dy * dy) / FP * 4; if (distM > FAR_M) continue; ... }
+export function reactTick(st: Static, w: World, log = reactLog.fn): void {
+  const R = FAR_M / 4 * FP, R2 = R * R;   // 40 公尺換成定點座標
+  for (const e of w.street) {
+    if (w.tick < e.start || w.tick >= e.end) continue;
+    const c = siteCenter(st.town.sites[e.site]), cx = (c % MAP_W) * FP + FP / 2, cy = ((c / MAP_W) | 0) * FP + FP / 2;
+    let watchers = -1;   // −1 表示還沒數
+    for (const p of w.people) {
+      const dx = p.x - cx, dy = p.y - cy;
+      if (dx > R || dx < -R || dy > R || dy < -R) continue;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > R2) continue;
+      if (p.seen === e.id || p.evt >= 0 || p.act === Act.Sleep || p.act === Act.Hurt || p.act === Act.Flee || p.act === Act.Watch) continue;
+      if (watchers < 0) { watchers = 0; for (const q of w.people) if (q.act === Act.Watch && q.at === e.site) watchers++; }
+      const how = react(w, p, e.id, e.site, Math.sqrt(d2) / FP * 4, watchers, e.end);
+      if (how === 'watch') watchers++;
+      log?.(p.id, e.id, how);
+    }
+  }
+}
+
+// eventsTick：每個 tick 檢查有沒有事件要開始或收尾（只看清單頭尾，平常幾乎不花時間）；S5 起也讓附近的人反應。
 export function eventsTick(st: Static, w: World): void {
   while (w.plans.length && w.plans[0].start <= w.tick) startEvent(st, w, w.plans.shift()!);
+  // 每 2 個 tick（4 遊戲分鐘）檢查一次附近的人就夠：走進 40 公尺內的人最晚 4 分鐘內反應（CPU 剖析：每 tick 檢查占模擬 12%）
+  if (w.tick % 2 === 0) reactTick(st, w);
   for (const e of w.street) if (e.end === w.tick) endEvent(w, e);
   if (w.street.length && w.street[0].end < w.tick - TICKS_PER_DAY) { w.street.shift(); w.streetVer++; }   // 結束一天以上的就清掉
 }

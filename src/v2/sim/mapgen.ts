@@ -1,11 +1,11 @@
-// 地圖產生器：把 layout.ts 的手寫底稿變成整張 512×768 的格子資料（高度、地表種類、水面、道路中心線、所屬城區）。
+// 地圖產生器：把 layout.ts 的手寫底稿變成整張 MAP_W × MAP_H（V2.4 是 128 × 128）的格子資料（高度、地表種類、水面、道路中心線、所屬城區）。
 // 地圖每一局都一樣（台北不會因為換種子就換形狀），所以不吃種子；主執行緒與 Worker 各算一次，結果必定相同。
 // 確定性：只用 + − × ÷ 與整數雜湊，不用 Math.sin、Math.exp（見 consts.ts 開頭）。
 import { hash2 } from '../../sim/rng.ts';
 import { CELLS, Land, MAP_H, MAP_W } from './consts.ts';
 import {
   BEACH_W, CANAL_COVER_YEAR, CANAL_LIUGONG, COAST, DISTRICTS, HILLS, PARK_RECT, PARK_YEAR, PLAIN_M, RIVER_CUT_YEAR,
-  RIVER_KEELUNG_1945, RIVER_KEELUNG_1991, ROADS, SEA_DEPTH_M, WATERWAYS_1945, ZONES,
+  RIVER_KEELUNG_1945, RIVER_KEELUNG_1991, ROADS, SEA_DEPTH_M, SHORE_RAMP, WATERWAYS_1945, ZONES,
   type Pt, type Waterway,
 } from './layout.ts';
 
@@ -99,6 +99,9 @@ function line4(ax: number, ay: number, bx: number, by: number, fn: (x: number, y
   }
 }
 
+// 海拔超過幾公尺是森林（以下是草地）
+const FOREST_M = 30;
+
 // generateMap：產生整張地圖。約 40 萬格，每格算十幾個山頭，總共幾千萬次加減乘除，約 0.1–0.3 秒。
 export function generateMap(waterways: Waterway[] = WATERWAYS_1945): TaipeiMap {
   const h = new Int32Array(CELLS), land = new Uint8Array(CELLS), water = new Int32Array(CELLS).fill(NO_WATER);
@@ -118,9 +121,11 @@ export function generateMap(waterways: Waterway[] = WATERWAYS_1945): TaipeiMap {
     if (dc < 0) { m = -Math.min(SEA_DEPTH_M, 0.5 - dc * 0.4); land[i] = Land.Sea; }
     else if (dc < BEACH_W) { m = 0.3 + dc * 0.25; land[i] = Land.Beach; }
     else {
-      const r = Math.min(1, (dc - BEACH_W) / 40);
-      m = 1.8 + (m - 1.8) * smooth(r);   // 沙灘往內陸 40 格內慢慢爬升到原本的地形
-      land[i] = m > 70 ? Land.Forest : Land.Grass;
+      // [舊代碼備查 2026-12-02] 原本寫死 40 格：模型台上海和火山只隔十幾格，40 格會把山腳整片壓平
+      const r = Math.min(1, (dc - BEACH_W) / SHORE_RAMP);
+      m = 1.8 + (m - 1.8) * smooth(r);   // 沙灘往內陸 SHORE_RAMP 格內慢慢爬升到原本的地形
+      // [舊代碼備查 2026-12-02] 原本 m > 70 才是森林；山縮小一半後最高只剩 65 公尺左右，門檻跟著降到 30 公尺，山上才有樹林
+      land[i] = m > FOREST_M ? Land.Forest : Land.Grass;
     }
     h[i] = Math.round(m * 1000);
   }
@@ -145,7 +150,9 @@ export function generateMap(waterways: Waterway[] = WATERWAYS_1945): TaipeiMap {
       let e2 = Infinity;   // 到多邊形邊緣的距離平方
       for (let k = 0; k < poly.length; k++) { const [ax, ay] = poly[k], [bx, by] = poly[(k + 1) % poly.length]; e2 = Math.min(e2, segDist2(x, y, ax, ay, bx, by)); }
       // [舊代碼備查 2026-12-01] 原本離邊緣 10 格才完全整地：V2.2 聚落變小（草山只有 34 × 20 格），中間幾乎沒有平地、一棟都蓋不了，改成 5 格
-      const f = smooth(Math.min(1, Math.sqrt(e2) / 5)) * 0.9;    // 0 = 保留原地形，0.9 = 壓掉 90% 起伏（原本 0.75，V2.2 山上聚落太陡）
+      // [舊代碼備查 2026-12-02] 原本 smooth(Math.min(1, Math.sqrt(e2) / 5)) * 0.9：V2.4 漁村、草山只有 8–12 格高，
+      //   離邊緣 5 格才整平的話，聚落裡幾乎每格都還是斜坡（漁村 153 格有 128 格太陡）。改成 3 格內接回原地形、整平 95%。
+      const f = smooth(Math.min(1, Math.sqrt(e2) / 3)) * 0.95;   // 0 = 保留原地形，0.95 = 壓掉 95% 起伏
       h[i] = Math.round(h[i] + (level[d] - h[i]) * f);
     }
     else if (land[i] === Land.Grass && h[i] < 20000 && valueNoise(x, y, 18, NOISE_SEED + 7) > -0.2) land[i] = Land.Farm;

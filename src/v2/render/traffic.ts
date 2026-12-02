@@ -75,6 +75,25 @@ const PAINT: Record<Kind, string[][]> = {
 
 interface Car { kind: Kind; edge: number; pos: number; dir: number; color: THREE.Color }
 
+// bakeColors：把 glTF 場景裡每個網格的材質顏色寫成頂點色，套上它在場景裡的位置，合併成一份幾何（只留位置、法線、顏色）。
+// 材質名 paint 的車身漆寫成白色（實例顏色決定車身顏色）。自學關鍵字：vertex colors、geometry merging、draw call batching。
+function bakeColors(scene: THREE.Object3D): THREE.BufferGeometry {
+  scene.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  scene.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const mat = m.material as THREE.MeshStandardMaterial;
+    const g = m.geometry.clone().applyMatrix4(m.matrixWorld).toNonIndexed();
+    for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
+    const c = mat.name === 'paint' ? new THREE.Color('#fff') : mat.color, n = g.attributes.position.count, a = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+    parts.push(g);
+  });
+  return mergeGeometries(parts)!;
+}
+
 export class Traffic {
   group = new THREE.Group();
   private graph: RoadGraph;
@@ -119,6 +138,39 @@ export class Traffic {
     this.mrt.add(this.train);
     this.mrt.visible = false;
     this.group.add(this.mrt);
+  }
+
+  // loadModels：把方塊車換成 Blender 玩具車（S6，art/blender/toy_extras.py）。失敗就維持方塊車。
+  // 做法：模型的每個零件把材質顏色寫進頂點色、合併成一份幾何，換掉同一個 InstancedMesh 的幾何——
+  //   原本「頂點色 × 實例顏色」的上色方式不變。車身漆（材質名 paint）寫成白色，顏色交給每台車的實例顏色（PAINT 表）。
+  //   牛車、外送機車沒有新模型，維持方塊。捷運用兩節車廂模型前後接成一列（約 25.6 公尺，和原本的方塊一樣長）。
+  async loadModels(base: string): Promise<void> {
+    const files: [Kind | 'mrt', string][] = [['tricycle', 'vehicle.pedicab.postwar1.lod0.glb'], ['bicycle', 'vehicle.bicycle.postwar1.lod0.glb'],
+      ['bus', 'vehicle.bus.boom1.lod0.glb'], ['taxi', 'vehicle.taxi.boom2.lod0.glb'], ['car', 'vehicle.sedan.boom2.lod0.glb'],
+      ['scooter', 'vehicle.scooter.boom2.lod0.glb'], ['mrt', 'vehicle.mrt.mrt1.lod0.glb']];
+    try {
+      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+      const loader = new GLTFLoader();
+      const gl = await Promise.all(files.map(([, f]) => loader.loadAsync(base + f)));
+      files.forEach(([kind], i) => {
+        const geo = bakeColors(gl[i].scene);
+        if (kind === 'mrt') {
+          // 兩節車廂前後接（模型原點在車底，所以列車放在橋面上：橋面頂 = 橋面中心 + 0.6）
+          const len = new THREE.Box3().setFromBufferAttribute(geo.getAttribute('position') as THREE.BufferAttribute).getSize(new THREE.Vector3()).z;
+          const two = mergeGeometries([geo.clone().translate(0, 0, len / 2 + 0.3), geo.clone().translate(0, 0, -len / 2 - 0.3)])!;
+          const deckY = this.train.position.y - 2.1;
+          this.train.clear();
+          this.train.geometry.dispose();
+          this.train.geometry = two;
+          this.train.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45 });
+          this.train.position.y = deckY + 0.6;
+          return;
+        }
+        const im = this.meshes.get(kind)!;
+        im.geometry.dispose();
+        im.geometry = geo;
+      });
+    } catch (err) { console.warn('[traffic] 玩具車模型載入失敗，維持方塊車', err); }
   }
 
   // setEra：換年代時重新派車（車種、數量、顏色），並決定捷運高架要不要出現。

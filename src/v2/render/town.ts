@@ -9,7 +9,10 @@ import { hash2 } from '../../sim/rng.ts';
 import { CELL_M, CHUNK, CHUNKS_X, Land, MAP_H, MAP_W } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
 import { Face, Use, type Site, type Town } from '../sim/town.ts';
-import { addCracks, buildHouse, buildRubble, GeoBuilder, type HouseSpec } from './houseKit.ts';
+import { addCracks, buildHouse, buildRubble, GeoBuilder, shopFront, type HouseSpec } from './houseKit.ts';
+import { DISTRICTS, PARK_RECT } from '../sim/layout.ts';
+import { inPoly } from '../sim/mapgen.ts';
+import { SHOP_TYPES, shopLayout, type HouseKind } from '../sim/shops.ts';
 import { SITE_CRACKED, SITE_OK, SITE_RUBBLE, SITE_SCAFFOLD } from '../sim/world.ts';
 import { SCENERY_RECTS } from './scenery.ts';
 import { cellX, cellZ } from './terrain.ts';
@@ -24,7 +27,10 @@ const TREE_HIDE_M = 1800;     // 樹木超過這個距離不畫（遠處由地�
 // 街屋列的三種外牆：紅磚、洗白灰泥、淡黃灰泥；每種牆色一份幾何
 const ROW_WALLS = ['#a24d37', '#ddd5c4', '#d8c79f'];
 
-export interface RowRef { site: number; mesh: THREE.InstancedMesh; index: number; matrix: THREE.Matrix4; chunk: number }
+// state：這間戰後街屋的狀態（S8：近景依狀態換成完好、震裂、半毀或全毀的紅磚街屋精模）
+// [舊代碼備查 2026-12-02] 原本沒有 state（只有完好的街屋登記在 rows 裡，震裂、倒塌的畫進分塊的合併網格，近景換不了）
+export type RowState = 'intact' | 'cracked' | 'rubble';
+export interface RowRef { site: number; mesh: THREE.InstancedMesh; index: number; matrix: THREE.Matrix4; chunk: number; state: RowState }
 
 // siteMatrix：區域座標 → 世界座標。原點放在佔地中心、坐落在佔地最低的那一格上，依正面方向旋轉。
 export function siteMatrix(map: TaipeiMap, s: Site): THREE.Matrix4 {
@@ -43,7 +49,17 @@ function specOf(s: Site, margin: number): HouseSpec {
   const h = hash2(s.x, s.y, 5);
   const kind = s.row ? 'row' : s.use === Use.Shop ? 'shop' : s.use === Use.Workshop ? 'workshop' : s.use === Use.School ? 'school' : 'house';
   const wall = kind === 'school' ? BRICK[0] : kind === 'workshop' ? '#9a958b' : h % 5 === 0 ? BRICK[h % 3] : HOUSE_WALLS[h % HOUSE_WALLS.length];
-  return { W, D, floors: s.floors, wall, roof: ROOFS[(h >> 3) % ROOFS.length], kind, sign: SIGNS[(h >> 5) % SIGNS.length] };
+  return { W, D, floors: s.floors, wall, roof: ROOFS[(h >> 3) % ROOFS.length], kind, sign: SIGNS[(h >> 5) % SIGNS.length], house: houseKindOf(s, h) };
+}
+
+// houseKindOf：戰後住宅的種類（S8，SPEC V2.4 第 12.3.1 節）：眷村範圍裡是眷村平房，漁村與草山是紅磚三合院，
+// 其他地方三分之一是日式宿舍、其餘是原本的洋樓。只影響一層樓的住家；店家、街屋、學校、工坊照原本畫。
+function houseKindOf(s: Site, h: number): HouseKind {
+  if (s.use !== Use.House || s.row) return 'plain';
+  if (inPoly(s.x, s.y, PARK_RECT)) return 'military';
+  const key = DISTRICTS[s.district]?.key;
+  if (key === 'village' || key === 'caoshan') return 'farm';
+  return (h >> 7) % 3 === 0 ? 'dorm' : 'plain';
 }
 
 interface ChunkSet {
@@ -62,7 +78,8 @@ const TREE_NEAR_M = 350;      // 這個距離內的分塊用近景樹（600–1,
 function speciesAt(land: number, hMm: number, hv: number): Species {
   if (land === Land.Farm) return 'bamboo';
   if (land === Land.Urban) return hv % 2 ? 'banyan' : 'camphor';
-  if (land === Land.Forest) return hMm > 90000 || hv % 3 ? 'acacia' : 'camphor';
+  // [舊代碼備查 2026-12-02] 原本 hMm > 90000（90 公尺以上全是相思樹）；山縮小一半後改 45 公尺
+  if (land === Land.Forest) return hMm > 45000 || hv % 3 ? 'acacia' : 'camphor';
   return hv % 2 ? 'acacia' : 'camphor';
 }
 
@@ -80,6 +97,27 @@ export class TownView {
   private map: TaipeiMap; private town: Town;
   private mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
   private rowGeo = new Map<string, THREE.BufferGeometry>();
+  // 每個年代每棟建築是哪一種店（S8，sim/shops.ts 的 shopLayout；用到才算，算一次就留著）
+  private shopsByEra = new Map<number, Int16Array>();
+  // rowGeometry：戰後街屋的共用幾何。完好的在建構時就做好；震裂（cracked.牆色.層數）與倒塌（rubble）用到才做。
+  private rowGeometry(key: string): THREE.BufferGeometry {
+    let geo = this.rowGeo.get(key);
+    if (geo) return geo;
+    const g = new GeoBuilder();
+    const [w, fl] = key.replace('cracked.', '').split('.').map(Number);
+    const spec: HouseSpec = { W: CELL_M, D: 3 * CELL_M - 0.2, floors: fl || 2, wall: ROW_WALLS[w || 0], roof: ROOFS[1], kind: 'row', sign: '', seed: 12345 };
+    if (key === 'rubble') buildRubble(g, spec);
+    else { buildHouse(g, spec); addCracks(g, spec); }
+    geo = g.build();
+    this.rowGeo.set(key, geo);
+    return geo;
+  }
+
+  private shopOf(k: number, era: number): number {
+    let lay = this.shopsByEra.get(era);
+    if (!lay) { lay = shopLayout(this.town.sites, era); this.shopsByEra.set(era, lay); }
+    return lay[k];
+  }
 
   constructor(map: TaipeiMap, town: Town) {
     this.map = map; this.town = town;
@@ -93,13 +131,17 @@ export class TownView {
     const rowGeo = this.rowGeo;
     for (let w = 0; w < ROW_WALLS.length; w++) for (const fl of [1, 2]) {
       const g = new GeoBuilder();
-      buildHouse(g, { W: CELL_M, D: 3 * CELL_M - 0.2, floors: fl, wall: ROW_WALLS[w], roof: ROOFS[1], kind: 'row', sign: SIGNS[(w + fl) % SIGNS.length] });
+      // [舊代碼備查 2026-12-02] 原本 sign: SIGNS[(w + fl) % SIGNS.length]（同牆色同層數的街屋招牌都一樣）；
+      //   S8 共用的街屋幾何不帶招牌，招牌與店面依每間的店種另外畫（buildChunk 的 shopFront）
+      buildHouse(g, { W: CELL_M, D: 3 * CELL_M - 0.2, floors: fl, wall: ROW_WALLS[w], roof: ROOFS[1], kind: 'row', sign: '' });
       rowGeo.set(`${w}.${fl}`, g.build());
     }
 
     const nChunks = CHUNKS_X * (MAP_H / CHUNK);
     const bySite: number[][] = this.bySite = Array.from({ length: nChunks }, () => []);
-    town.sites.forEach((s, k) => { if (s.use !== Use.Field) bySite[((s.y / CHUNK) | 0) * CHUNKS_X + ((s.x / CHUNK) | 0)].push(k); });
+    // [舊代碼備查 2026-12-02] 原本只排除田：if (s.use !== Use.Field)。地標也被當成 0 層樓的房子畫，
+    //   整片地標範圍蓋上一塊灰白地基和一排窗戶（山腳小牧場看得最清楚）。地標由 landmarks.ts 自己畫，這裡排除
+    town.sites.forEach((s, k) => { if (s.use !== Use.Field && s.use !== Use.Landmark) bySite[((s.y / CHUNK) | 0) * CHUNKS_X + ((s.x / CHUNK) | 0)].push(k); });
     const byTree: number[][] = Array.from({ length: nChunks }, () => []);
     const treeCells: [number, Species][][] = Array.from({ length: nChunks }, () => []);
     for (let y = 0; y < MAP_H; y++) for (let x = 0; x < MAP_W; x++) {
@@ -157,18 +199,32 @@ export class TownView {
       if (st < 0) continue;                            // 還沒蓋或已拆（眷村變公園）
       const sc = this.scaffold[k];                     // 狀態：0 完好、1 鷹架、2 震裂、3 瓦礫（world.ts 的 SITE_*）
       // T6：倒塌的房子畫瓦礫；震裂的照常畫房子，再加裂縫與碎塊（街屋列的震裂間改用一般拼法，才加得上裂縫）
-      if (sc === SITE_RUBBLE) { g.setTransform(siteMatrix(map, s)); buildRubble(g, { ...specOf(s, 0.8), seed: hash2(s.x, s.y, 71) }); continue; }
+      // S8：戰後街屋的震裂、倒塌也做成實例（下面的 rowKey），近景才能個別換成損毀版精模；其他房子照舊畫進合併網格
+      if (sc === SITE_RUBBLE && !(s.row && st === 0)) { g.setTransform(siteMatrix(map, s)); buildRubble(g, { ...specOf(s, 0.8), seed: hash2(s.x, s.y, 71) }); continue; }
       // [舊代碼備查 2026-12-02] 原本：if (s.row && st === 0 && !this.scaffold[k]) {（scaffold 只有 0/1 兩種）
-      if (s.row && st === 0 && sc === SITE_OK) {
-        const key = `${hash2(s.x, s.y, 9) % ROW_WALLS.length}.${Math.min(2, this.floors[k])}`;
+      // [舊代碼備查 2026-12-02] T6 版本只收完好的：if (s.row && st === 0 && sc === SITE_OK) {
+      if (s.row && st === 0 && (sc === SITE_OK || sc === SITE_CRACKED || sc === SITE_RUBBLE)) {
+        const base = `${hash2(s.x, s.y, 9) % ROW_WALLS.length}.${Math.min(2, this.floors[k])}`;
+        const key = sc === SITE_RUBBLE ? 'rubble' : sc === SITE_CRACKED ? `cracked.${base}` : base;
         if (!rowsHere.has(key)) rowsHere.set(key, []);
         rowsHere.get(key)!.push(k);
+        if (sc === SITE_RUBBLE) continue;   // 瓦礫沒有店面
+        if (!rowsHere.has(key)) rowsHere.set(key, []);
+        rowsHere.get(key)!.push(k);
+        // S8：這間街屋的招牌、店面擺設、騎樓雜物（依店的種類），畫進分塊的合併網格
+        g.setTransform(siteMatrix(map, s));
+        shopFront(g, { W: CELL_M, D: 3 * CELL_M - 0.2, floors: this.floors[k], wall: '', roof: '', kind: 'row', sign: '', era: 0, seed: hash2(s.x, s.y, 71), shop: this.shopOf(k, 0) }, true, true);
         continue;
       }
       g.setTransform(siteMatrix(map, s));
       // [舊代碼備查 2026-12-02] 原本 scaffold: !!this.scaffold[k]；T6 狀態多了震裂（2）與瓦礫（3），只有 1 是鷹架
-      const spec = { ...specOf(s, 0.8), floors: this.floors[k], era: st, scaffold: sc === SITE_SCAFFOLD, seed: hash2(s.x, s.y, 71) };
+      const spec: HouseSpec = { ...specOf(s, 0.8), floors: this.floors[k], era: st, scaffold: sc === SITE_SCAFFOLD, seed: hash2(s.x, s.y, 71) };
+      // S8：店面依店的種類換招牌顏色並加擺設。戰後街屋（震裂時才會走到這裡）招牌由 shopFront 畫；其他樣式自己畫招牌，shopFront 只加擺設
+      spec.shop = this.shopOf(k, st);
+      const oldRow = s.row && st === 0;
+      if (spec.shop >= 0) spec.sign = oldRow ? '' : SHOP_TYPES[spec.shop].sign;
       buildHouse(g, spec);
+      if (spec.shop >= 0 && !spec.scaffold) shopFront(g, spec, s.row, oldRow);
       if (sc === SITE_CRACKED) addCracks(g, spec);
     }
     if (g.pos.length) {
@@ -180,12 +236,12 @@ export class TownView {
       this.group.add(mesh); this.chunkMeshes[c].push(mesh);
     }
     for (const [key, list] of rowsHere) {
-      const geo = this.rowGeo.get(key)!;
+      const geo = this.rowGeometry(key);
       const im = new THREE.InstancedMesh(geo, this.mat, list.length);
       list.forEach((k, n) => {
         const mtx = siteMatrix(map, town.sites[k]);
         im.setMatrixAt(n, mtx);
-        this.rows.push({ site: k, mesh: im, index: n, matrix: mtx, chunk: c });
+        this.rows.push({ site: k, mesh: im, index: n, matrix: mtx, chunk: c, state: key === 'rubble' ? 'rubble' : key.startsWith('cracked.') ? 'cracked' : 'intact' });
       });
       im.castShadow = true; im.receiveShadow = true;
       im.computeBoundingSphere();
