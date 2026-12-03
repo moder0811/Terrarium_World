@@ -18,8 +18,9 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { hash2 } from '../../sim/rng.ts';
-import { CELL_M, FP } from '../sim/consts.ts';
+import { CELL_M, FP, MAP_H, MAP_W } from '../sim/consts.ts';
 import type { TaipeiMap } from '../sim/mapgen.ts';
+import type { RoadGraph } from '../sim/roads.ts';
 import { Face, Use, type Town } from '../sim/town.ts';
 import { Act, Role, SNAP_STRIDE } from '../sim/world.ts';
 import { LANDMARKS, NIGHT_MARKET, NTU_AVENUE } from '../sim/layout.ts';
@@ -60,6 +61,26 @@ const RIDE_M = 100;       // 一趟路直線距離超過這個（約 25 格）�
 const EASE_S = 0.5;       // 起步加速、到站減速各花幾秒
 const TURN_RATE = 8;      // 轉身速度（弧度／秒）：轉 180° 約 0.4 秒
 const SNAP_M = 40;        // 畫面位置落後目標超過這個距離就直接換位（進出室內、讀檔、事件把人拉走）
+// 靠右走（2026-12-03）：模擬裡每個人都走在道路中心線上，畫面上依前進方向往右偏一段距離，
+// 對向的人才會錯身而過、同向的人不會疊成一個。每人偏多少依編號雜湊固定（下面是範圍，公尺）。
+// 一格路寬 4 公尺，中心線離路邊 2 公尺，所以最多偏 1.7 公尺（再加身體半徑仍在路上）。
+const LANE_WALK: [number, number] = [0.9, 1.7];
+const LANE_RIDE: [number, number] = [0.4, 1.0];
+// 近景騎士坐上座墊的位置（2026-12-03）：top 是座墊頂端高度、z 是座墊在車身前後的位置（車頭朝 +Z），
+// 數字取自 art/blender/toy_extras.py 的 bicycle()、vespa()、scooter()（Blender 的 −Y 是車頭，匯出後變成 +Z）。
+const SEAT_FIT: Record<string, { top: number; z: number; clip: Clip }> = {
+  bicycle: { top: 0.84, z: -0.2, clip: 'ride' },
+  vespa: { top: 0.72, z: -0.18, clip: 'scooter' },
+  scooter: { top: 0.72, z: -0.16, clip: 'scooter' },
+};
+// 每種玩具人物的髖關節高度（公尺，art/blender/toy_people.py 的 BODIES.leg）：騎車動作不移動骨盆，
+// 由遊戲把骨盆放到座墊上，所以要知道骨盆離腳底多高。'real' 是舊的寫實人物（ADULT_LEG）。
+const LEG: Record<string, number> = {
+  man: 0.76, vendor: 0.76, police: 0.76, fire: 0.76, medic: 0.76, groom: 0.76,
+  woman: 0.68, bride: 0.68, elder: 0.70, grandma: 0.64, student: 0.62, child: 0.46, real: 0.92,
+};
+const HIP_PAD = 0.07;     // 骨盆骨頭到屁股表面的距離（toy_people.py 的 hips 往下 0.07）
+const SKIN = '#f2c7a6';   // 中景騎士的臉和手（玩具人物的 SKIN）
 
 // 交通工具的顏色，依年代（戰後腳踏車多半黑色；起飛偉士牌粉彩色；之後機車五顏六色）
 const RIDE_COLOR: string[][] = [
@@ -80,18 +101,42 @@ function turnToward(from: number, to: number, maxStep: number): number {
   return Math.abs(d) <= maxStep ? to : from + Math.sign(d) * maxStep;
 }
 
+// limb：從 a 到 b 的一段圓柱（手臂、大腿、小腿用）。
+// 原理：先做一根沿 Y 軸、長度 = 兩點距離的圓柱，用四元數把 Y 軸轉到 a→b 的方向，再移到兩點中間。
+// 自學關鍵字：Quaternion.setFromUnitVectors。
+function limb(a: [number, number, number], b: [number, number, number], r: number): THREE.BufferGeometry {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), dir = B.clone().sub(A);
+  const g = new THREE.CylinderGeometry(r, r * 0.9, dir.length(), 6);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(THREE.Object3D.DEFAULT_UP, dir.normalize()));
+  return g.translate((A.x + B.x) / 2, (A.y + B.y) / 2, (A.z + B.z) / 2);
+}
+
 // rideGeometry：騎車的方塊模型（S2 先用方塊代替，S6 再換 Blender 精模）。車頭朝 +Z，地面 y = 0。
-// 回傳 [車身（車架 + 兩個輪子）, 騎士（坐姿上半身 + 頭）]，分成兩組才能各自上色。
-function rideGeometry(): [THREE.BufferGeometry, THREE.BufferGeometry] {
+// 回傳 [車身, 騎士上衣（身體 + 兩隻手臂）, 騎士褲子（大腿 + 小腿）, 皮膚（頭 + 兩隻手）]，分組才能各自上色。
+// [舊代碼備查 2026-12-03] 原本騎士只有一根圓柱加一顆球、整個塗上衣顏色：
+//   const torso = new THREE.CylinderGeometry(0.17, 0.21, 0.62, 6).translate(0, 1.1, -0.1);
+//   const head = new THREE.SphereGeometry(0.14, 6, 4).translate(0, 1.55, -0.05);
+//   return [vehicle, mergeGeometries([torso, head])];
+//   上衣是白色時遠看就是一個白色人形，沒有手腳。改成有手腳的坐姿，褲子和臉另外上色。
+function rideGeometry(): THREE.BufferGeometry[] {
   const wheel = () => new THREE.CylinderGeometry(0.26, 0.26, 0.1, 10).rotateZ(Math.PI / 2);
   const frame = new THREE.BoxGeometry(0.34, 0.32, 1.25).translate(0, 0.5, 0);
   const shield = new THREE.BoxGeometry(0.4, 0.5, 0.12).translate(0, 0.75, 0.5);   // 車頭擋板
   const vehicle = mergeGeometries([frame, shield, wheel().translate(0, 0.26, 0.55), wheel().translate(0, 0.26, -0.55)]
     .map(g => g.toNonIndexed()))!;
-  const torso = new THREE.CylinderGeometry(0.17, 0.21, 0.62, 6).translate(0, 1.1, -0.1);
-  const head = new THREE.SphereGeometry(0.14, 6, 4).translate(0, 1.55, -0.05);
-  const rider = mergeGeometries([torso.toNonIndexed(), head.toNonIndexed()])!;
-  return [vehicle, rider];
+  const merge = (gs: THREE.BufferGeometry[]) => mergeGeometries(gs.map(g => g.index ? g.toNonIndexed() : g))!;
+  // 上身微微前傾（繞 X 軸轉 0.2 弧度，頭往車頭方向），屁股在座墊上（y ≈ 0.8、z = −0.1）
+  const torso = new THREE.CylinderGeometry(0.15, 0.19, 0.56, 6).rotateX(0.2).translate(0, 1.1, -0.05);
+  const shirt = merge([torso,
+    limb([-0.19, 1.32, 0.02], [-0.23, 1.02, 0.4], 0.055), limb([0.19, 1.32, 0.02], [0.23, 1.02, 0.4], 0.055)]);
+  const pants = merge([
+    limb([-0.1, 0.84, -0.1], [-0.12, 0.88, 0.26], 0.075), limb([0.1, 0.84, -0.1], [0.12, 0.88, 0.26], 0.075),
+    limb([-0.12, 0.88, 0.26], [-0.12, 0.38, 0.18], 0.06), limb([0.12, 0.88, 0.26], [0.12, 0.38, 0.18], 0.06)]);
+  const skin = merge([new THREE.SphereGeometry(0.13, 8, 6).translate(0, 1.53, 0.06),
+    new THREE.SphereGeometry(0.045, 5, 4).translate(-0.23, 1.0, 0.42), new THREE.SphereGeometry(0.045, 5, 4).translate(0.23, 1.0, 0.42)]);
+  // 頭髮：比頭大一點的上半球，稍微往後蓋（露出臉）
+  const hair = new THREE.SphereGeometry(0.14, 8, 4, 0, Math.PI * 2, 0, Math.PI * 0.55).rotateX(-0.35).translate(0, 1.55, 0.04);
+  return [vehicle, shirt, pants, skin, hair];
 }
 
 // personGeometry：遠景用的 1.65 公尺佔位小人，腳底在 y = 0。
@@ -115,6 +160,23 @@ const ERA_CLOTHES: { shirt: string[]; pants: string[] }[] = [
 function clothesOf(era: number, k: number): [string, string] {
   const c = ERA_CLOTHES[era], h = hash2(k, era, 81);
   return [c.shirt[h % c.shirt.length], c.pants[(h >> 4) % c.pants.length]];
+}
+
+// lerpRoute（匯出給測試用）：兩張快照之間的位置內插（定點座標），回傳 [x, y, 這一段的前進方向 dx, dy]。
+// 為什麼不用直線：模擬沿道路中心線走，道路只有上下左右（roads.ts 的 neighbors4），所以兩張快照之間
+// x、y 都變了，就代表中間轉了一個彎。直線內插會斜切過街角的房子，改成 L 形：先判斷轉角在哪。
+// 轉角只有兩個可能：(x1, y0)（先走 x 再走 y）或 (x0, y1)（先走 y 再走 x），哪一個是道路就走哪一個。
+// 兩個都不是道路時（從建築中心斜走到門口那一段）維持直線。a 是 0..1，換算成沿 L 形走了多長。
+export function lerpRoute(roadC: Uint8Array | null, x0: number, y0: number, x1: number, y1: number, a: number): [number, number, number, number] {
+  const dx = x1 - x0, dy = y1 - y0, ax = Math.abs(dx), ay = Math.abs(dy);
+  const straight: [number, number, number, number] = [x0 + dx * a, y0 + dy * a, dx, dy];
+  if (!roadC || ax < FP / 8 || ay < FP / 8) return straight;
+  const cell = (x: number, y: number) => ((y / FP) | 0) * MAP_W + ((x / FP) | 0);
+  const xFirst = roadC[cell(x1, y0)] === 1, yFirst = roadC[cell(x0, y1)] === 1;
+  if (!xFirst && !yFirst) return straight;
+  const t = a * (ax + ay), sx = Math.sign(dx), sy = Math.sign(dy);
+  if (xFirst) return t <= ax ? [x0 + sx * t, y0, dx, 0] : [x1, y0 + sy * (t - ax), 0, dy];
+  return t <= ay ? [x0, y0 + sy * t, 0, dy] : [x0 + sx * (t - ay), y1, dx, 0];
 }
 
 interface Actor {
@@ -160,7 +222,12 @@ export class People {
   private midSets: { meshes: THREE.InstancedMesh[]; shirt: THREE.InstancedMesh[]; pants: THREE.InstancedMesh[]; n: number }[] = [];
   private col2 = new THREE.Color();
   // 騎車的人（S2）：車身與騎士各一組實例化網格
-  private rideBody: THREE.InstancedMesh; private rideMan: THREE.InstancedMesh;
+  // [舊代碼備查 2026-12-03] private rideMan: THREE.InstancedMesh;（騎士只有一組、塗上衣顏色）；改成上衣、褲子、皮膚、頭髮四組
+  private rideBody: THREE.InstancedMesh; private rideShirt: THREE.InstancedMesh; private ridePants: THREE.InstancedMesh;
+  private rideSkin: THREE.InstancedMesh; private rideHair: THREE.InstancedMesh;
+  // 道路中心線格子（1 = 是）：內插轉彎用；建築佔地格子（1 = 是）：走在建築裡面的那一段（從建築中心走到門口）不畫
+  private roadC: Uint8Array | null = null;
+  private solid: Uint8Array;
   // 每個走在路上的人這一趟要去哪、要不要騎車（出發時判斷一次，同一趟路不會中途換）
   private trips = new Map<number, { dest: number; ride: boolean }>();
   // 起步停步過渡的狀態：畫面位置、目前速度、巡航速度（這一趟走路的速度）、面向、是否騎車
@@ -169,20 +236,36 @@ export class People {
   // 騎車的 Blender 交通工具（S6）：每種車的每個材質一個實例化網格；paint 是車身漆（每台換色）；seat 是騎士要抬高多少
   private rides = new Map<string, { meshes: THREE.InstancedMesh[]; paint: THREE.InstancedMesh[]; n: number; seat: number }>();
 
-  constructor(map: TaipeiMap, town: Town, count: number) {
+  // graph：道路網（2026-12-03 加，用來判斷轉彎時先走哪個方向）；沒給就維持直線內插
+  constructor(map: TaipeiMap, town: Town, count: number, graph?: RoadGraph) {
     this.map = map; this.town = town;
     this.far = new THREE.InstancedMesh(personGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.8 }), count);
     this.far.castShadow = true;
     this.far.frustumCulled = false;   // 人散在整張地圖，整群的外框球很大，剔除沒有意義
     for (let k = 0; k < count; k++) this.far.setColorAt(k, this.col.set('#ccc'));
     this.group.add(this.far);
-    const [vg, rg] = rideGeometry();
+    // [舊代碼備查 2026-12-03] const [vg, rg] = rideGeometry(); this.rideMan = new THREE.InstancedMesh(rg, …)
+    const [vg, sg, pg, kg, hg] = rideGeometry();
     this.rideBody = new THREE.InstancedMesh(vg, new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.2 }), count);
-    this.rideMan = new THREE.InstancedMesh(rg, new THREE.MeshStandardMaterial({ roughness: 0.8 }), count);
-    for (const im of [this.rideBody, this.rideMan]) {
+    this.rideShirt = new THREE.InstancedMesh(sg, new THREE.MeshStandardMaterial({ roughness: 0.85 }), count);
+    this.ridePants = new THREE.InstancedMesh(pg, new THREE.MeshStandardMaterial({ roughness: 0.85 }), count);
+    this.rideSkin = new THREE.InstancedMesh(kg, new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.7 }), count);
+    this.rideHair = new THREE.InstancedMesh(hg, new THREE.MeshStandardMaterial({ color: '#1c1714', roughness: 0.9 }), count);
+    for (const im of [this.rideBody, this.rideShirt, this.ridePants, this.rideSkin, this.rideHair]) {
       im.count = 0; im.castShadow = true; im.frustumCulled = false;
-      for (let k = 0; k < count; k++) im.setColorAt(k, this.col.set('#fff'));   // 先建好 instanceColor，之後每幀改色
       this.group.add(im);
+    }
+    // 先建好 instanceColor（之後每幀改色）；皮膚和頭髮全部同色，不需要
+    for (const im of [this.rideBody, this.rideShirt, this.ridePants]) for (let k = 0; k < count; k++) im.setColorAt(k, this.col.set('#fff'));
+    if (graph) {
+      this.roadC = new Uint8Array(MAP_W * MAP_H);
+      for (let i = 0; i < this.roadC.length; i++) this.roadC[i] = graph.nodeOf[i] >= 0 || graph.edgeOf[i] >= 0 ? 1 : 0;
+    }
+    // 建築佔地：住家、店家、工坊、學校（田和地標是空地，人可以走在上面）
+    this.solid = new Uint8Array(MAP_W * MAP_H);
+    for (const s of town.sites) {
+      if (s.use === Use.Field || s.use === Use.Landmark) continue;
+      for (let y = s.y; y < s.y + s.d; y++) for (let x = s.x; x < s.x + s.w; x++) this.solid[y * MAP_W + x] = 1;
     }
     this.heading = new Float32Array(count);
     // 建築的正面中心：佔地中心往正面方向走半個深度；朝向用格子方位換成世界座標的單位向量
@@ -535,9 +618,16 @@ export class People {
         const x0 = prev[o], y0 = prev[o + 1], x1 = cur[o], y1 = cur[o + 1];
         // 兩張快照之間移動太遠（讀檔、瞬移）就不內插，直接用新位置
         const far = Math.abs(x1 - x0) + Math.abs(y1 - y0) > 64 * FP;
-        const fx = far ? x1 : x0 + (x1 - x0) * a, fy = far ? y1 : y0 + (y1 - y0) * a;
-        const wx = fx / FP * CELL_M, wz = fy / FP * CELL_M;
-        if (x1 !== x0 || y1 !== y0) this.heading[k] = Math.atan2(x1 - x0, y1 - y0);
+        // [舊代碼備查 2026-12-03] 原本直線內插：
+        //   const fx = far ? x1 : x0 + (x1 - x0) * a, fy = far ? y1 : y0 + (y1 - y0) * a;
+        //   if (x1 !== x0 || y1 !== y0) this.heading[k] = Math.atan2(x1 - x0, y1 - y0);
+        //   兩張快照之間轉了彎時，直線會斜切過街角的房子（騎車的人看起來像穿過建築）。改用 lerpRoute 沿路轉彎。
+        const [fx, fy, hx, hy] = far ? [x1, y1, 0, 0] : lerpRoute(this.roadC, x0, y0, x1, y1, a);
+        // 還在建築裡面（從建築中心走到門口、或到了目的地走進去的那一段）：當作在室內，不畫
+        if (this.solid[((fy / FP) | 0) * MAP_W + ((fx / FP) | 0)]) continue;
+        if (hx !== 0 || hy !== 0) this.heading[k] = Math.atan2(hx, hy);
+        // 這一趟要不要騎車（下面算）會用到中心線上的位置；畫的位置再往右偏（靠右走）
+        let wx = fx / FP * CELL_M, wz = fy / FP * CELL_M;
         // 畫面上的速度：只有內插還在進行（a < 1）時才算在移動（暫停或等下一張快照時不會原地跑）
         const v = far || a >= 1 ? 0 : Math.hypot(x1 - x0, y1 - y0) / FP * CELL_M / Math.max(0.016, interval / 1000);
         const flee = cur[o + 2] === Act.Flee;
@@ -549,6 +639,9 @@ export class People {
           trip = { dest, ride: !flee && Math.hypot(d.x - wx, d.z - wz) > RIDE_M };
           this.trips.set(k, trip);
         }
+        // 靠右走：前進方向 (sin h, cos h) 的右手邊是 (−cos h, sin h)（從上往下看、y 軸朝上）
+        const [l0, l1] = trip.ride ? LANE_RIDE : LANE_WALK, lane = l0 + (hash2(k, 0, 95) % 100) / 100 * (l1 - l0), h = this.heading[k];
+        wx -= Math.cos(h) * lane; wz += Math.sin(h) * lane;
         // 只有避難的人播跑步，其他人再快也播走路（SPEC V2.4 第 12.2.1 節）
         // [舊代碼備查 2026-12-02] 原本 clip: v > 4 ? 'run' : v < 0.2 ? 'idle' : 'walk'：1× 時每個走路的人都在跑
         // 走路的動作（S6）：去店家上班、送貨的人挑擔；三分之一的長輩、持家的人逛街時牽狗（狗由 updatePets 畫在身邊）
@@ -582,9 +675,12 @@ export class People {
     for (const [k, ps] of poses) dist.set(k, this.p.set(ps.x, ps.y, ps.z).distanceTo(camera.position));
     const nearSet = new Set<number>();
     const want = new Map<number, string>();   // 近景的人各要哪一種模型
+    const farScale = Math.max(1, Math.min(3, camDist / 300));   // 300 公尺內真實比例，之後跟著距離放大
     if (this.templates.size) {
       // [舊代碼備查 2026-12-02] 原本 slice(0, this.actors.length)（演員一開始就複製好 NEAR_MAX 份）；S6 改成上限 NEAR_MAX、用到才複製
-      const cand = [...dist].filter(([k, d]) => d < NEAR_M && !poses.get(k)!.ride).sort((p, q) => p[1] - q[1]).slice(0, NEAR_MAX);
+      // [舊代碼備查 2026-12-03] 原本 filter(… && !poses.get(k)!.ride)：騎車的人不進近景，近看也只是方塊騎士。
+      //   改成真實比例時（farScale = 1）騎車的人也由近景演員演，播踩踏板（ride）或騎機車（scooter）的動作。
+      const cand = [...dist].filter(([k, d]) => d < NEAR_M && (!poses.get(k)!.ride || (farScale === 1 && this.toy))).sort((p, q) => p[1] - q[1]).slice(0, NEAR_MAX);
       for (const [k] of cand) { nearSet.add(k); want.set(k, this.castOf(k, cur, poses.get(k)!)); }
     }
     // 離開近景、或身分換了（例如攤販收攤走回家，模型由 vendor 換成 man）的人放掉演員
@@ -595,31 +691,45 @@ export class People {
       act.who = k; act.clip = null; act.dressed = ''; this.byPerson.set(k, act);
     }
 
-    let nf = 0, nm = 0, nr = 0;
-    const farScale = Math.max(1, Math.min(3, camDist / 300));   // 300 公尺內真實比例，之後跟著距離放大
+    // nf 遠景、nm 中景、nb 方塊車、nr 方塊騎士、rides 騎車的總人數
+    let nf = 0, nm = 0, nb = 0, nr = 0, rides = 0;
     const rideColors = RIDE_COLOR[this.era] ?? RIDE_COLOR[0];
     for (const [k, ps] of poses) {
       this.q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, ps.heading);
       if (ps.ride) {
-        // 騎車：車身依年代與編號挑顏色，騎士穿這個人的上衣顏色。S6 起車子是 Blender 模型（戰後腳踏車、起飛偉士牌、繁華以後機車），
+        // 騎車：車身依年代與編號挑顏色，騎士穿這個人的衣服顏色。S6 起車子是 Blender 模型（戰後腳踏車、起飛偉士牌、繁華以後機車），
         // 載入失敗才用方塊車（戰後腳踏車把車身壓扁成細車架）。
-        const sc = farScale, bike = this.era === 0;
-        const rk = this.rides.get(this.era === 0 ? 'bicycle' : this.era === 1 ? 'vespa' : 'scooter');
+        const sc = farScale, bike = this.era === 0, kind = this.era === 0 ? 'bicycle' : this.era === 1 ? 'vespa' : 'scooter';
+        const rk = this.rides.get(kind);
         this.p.set(ps.x, ps.y, ps.z);
+        rides++;
         if (rk) {
           this.m4.compose(this.p, this.q, this.s.set(sc, sc, sc));
           for (const im of rk.meshes) im.setMatrixAt(rk.n, this.m4);
           for (const im of rk.paint) im.setColorAt(rk.n, this.col.set(rideColors[hash2(k, this.era, 7) % rideColors.length]));
           rk.n++;
-          this.p.y += rk.seat * sc;
         } else {
           this.m4.compose(this.p, this.q, this.s.set(sc * (bike ? 0.35 : 1), sc, sc));
-          this.rideBody.setMatrixAt(nr, this.m4);
-          this.rideBody.setColorAt(nr, this.col.set(rideColors[hash2(k, this.era, 7) % rideColors.length]));
+          this.rideBody.setMatrixAt(nb, this.m4);
+          this.rideBody.setColorAt(nb, this.col.set(rideColors[hash2(k, this.era, 7) % rideColors.length]));
+          nb++;
         }
+        const act = this.byPerson.get(k);
+        if (act) {
+          // 近景（2026-12-03）：玩具人物坐上座墊。骨盆放在「座墊頂 + 屁股厚度」的高度，前後對齊座墊
+          const fit = SEAT_FIT[kind], fx = Math.sin(ps.heading), fz = Math.cos(ps.heading);
+          const sh = dist.get(k)! < SHADOW_M;
+          act.root.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.castShadow = sh; });
+          this.drive(act, { ...ps, x: ps.x + fx * fit.z, y: ps.y + fit.top + HIP_PAD - (LEG[act.type] ?? 0.76), z: ps.z + fz * fit.z, clip: fit.clip }, dt);
+          continue;
+        }
+        if (rk) this.p.y += rk.seat * sc;
+        // [舊代碼備查 2026-12-03] this.rideMan.setMatrixAt(nr, this.m4); this.rideMan.setColorAt(nr, 上衣顏色);（只有一組騎士）
         this.m4.compose(this.p, this.q, this.s.set(sc, sc, sc));
-        this.rideMan.setMatrixAt(nr, this.m4);
-        this.rideMan.setColorAt(nr, this.col.set(clothesOf(this.era, k)[0]));
+        const [shirtC, pantsC] = clothesOf(this.era, k);
+        for (const im of [this.rideShirt, this.ridePants, this.rideSkin, this.rideHair]) im.setMatrixAt(nr, this.m4);
+        this.rideShirt.setColorAt(nr, this.col.set(shirtC));
+        this.ridePants.setColorAt(nr, this.col.set(pantsC));
         nr++; continue;
       }
       const act = this.byPerson.get(k);
@@ -653,13 +763,17 @@ export class People {
       for (const im of set.meshes) { im.count = set.n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
       set.n = 0;
     }
-    for (const im of [this.rideBody, this.rideMan]) { im.count = nr; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+    // [舊代碼備查 2026-12-03] for (const im of [this.rideBody, this.rideMan]) { im.count = nr; … }（車和騎士共用一個計數）
+    this.rideBody.count = nb;
+    for (const im of [this.rideShirt, this.ridePants, this.rideSkin, this.rideHair]) im.count = nr;
+    for (const im of [this.rideBody, this.rideShirt, this.ridePants, this.rideSkin, this.rideHair]) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
     for (const rk of this.rides.values()) {
       for (const im of rk.meshes) { im.count = rk.n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
       rk.n = 0;
     }
     if (this.petTpl.size) this.updatePets(camera, dt);
-    this.nearCount = this.byPerson.size; this.midCount = nm; this.rideCount = nr; this.visible = this.byPerson.size + nm + nf + nr;
+    // [舊代碼備查 2026-12-03] this.rideCount = nr; this.visible = this.byPerson.size + nm + nf + nr;（騎車的近景演員會被算兩次）
+    this.nearCount = this.byPerson.size; this.midCount = nm; this.rideCount = rides; this.visible = this.byPerson.size + nm + nf + nr;
   }
 
   // easeMoves：起步停步過渡（SPEC V2.4 第 12.2.1 節，1× 與暫停時用）。
@@ -755,7 +869,9 @@ export class People {
     // 走路、跑步依速度調播放速度（真實步行約 1.4 公尺／秒），其他動作照原速
     const v = ps.speed;
     // [舊代碼備查 2026-12-02] 原本只看 ps.clip === 'walk'；S6 牽狗、挑擔、牽小孩也照走路速度播
-    act.mixer.timeScale = WALK_LIKE.has(ps.clip) ? Math.min(3, Math.max(0.6, v / 1.4)) : ps.clip === 'run' ? Math.min(3, Math.max(0.8, v / 4)) : 1;
+    // 踩踏板（2026-12-03）：腳踏車約 4 公尺／秒時踩一圈的速度是原速，停下來時幾乎不踩
+    act.mixer.timeScale = WALK_LIKE.has(ps.clip) ? Math.min(3, Math.max(0.6, v / 1.4)) : ps.clip === 'run' ? Math.min(3, Math.max(0.8, v / 4))
+      : ps.clip === 'ride' ? Math.min(2, Math.max(0.15, v / 4)) : 1;
     act.mixer.update(dt);
     act.stool.visible = ps.clip === 'sit';
     if (act.stool.visible) { act.stool.position.set(ps.x, ps.y, ps.z); act.stool.quaternion.copy(this.q); }

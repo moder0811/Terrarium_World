@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
@@ -32,11 +33,35 @@ import { heightAt, Terrain } from './terrain.ts';
 import { SPECIES, TownView, type Species } from './town.ts';
 
 export type Quality = 'low' | 'mid' | 'high';
-// 畫質表（SPEC 第 12.6 節，表驅動）：像素比上限、陰影開關、陰影貼圖大小、陰影涵蓋範圍（公尺）、移軸景深
-export const QUALITY: Record<Quality, { pr: number; shadow: boolean; shadowMap: number; shadowRange: number; tilt: boolean; label: string }> = {
-  low: { pr: 1, shadow: false, shadowMap: 1024, shadowRange: 0, tilt: false, label: '低' },
-  mid: { pr: 1, shadow: true, shadowMap: 2048, shadowRange: 260, tilt: true, label: '中' },
-  high: { pr: 1.5, shadow: true, shadowMap: 4096, shadowRange: 520, tilt: true, label: '高' },
+// 畫質表（SPEC 第 12.6 節，表驅動）：像素比上限、陰影開關、陰影貼圖大小、陰影涵蓋範圍（公尺）、移軸景深、
+// 環境光遮蔽 ao（2026-12-03，牆角、屋簷下、人腳邊變暗，模型感的主要來源；要多畫一次整個場景，只給高畫質）、
+// 調色 grade（2026-12-03，微縮攝影的暖色、略提高飽和、四角暗角；只是一道全畫面運算，很便宜）
+// [舊代碼備查 2026-12-03] 原本沒有 ao、grade 兩欄
+export const QUALITY: Record<Quality, { pr: number; shadow: boolean; shadowMap: number; shadowRange: number; tilt: boolean; ao: boolean; grade: boolean; label: string }> = {
+  low: { pr: 1, shadow: false, shadowMap: 1024, shadowRange: 0, tilt: false, ao: false, grade: false, label: '低' },
+  mid: { pr: 1, shadow: true, shadowMap: 2048, shadowRange: 260, tilt: true, ao: false, grade: true, label: '中' },
+  high: { pr: 1.5, shadow: true, shadowMap: 4096, shadowRange: 520, tilt: true, ao: true, grade: true, label: '高' },
+};
+
+// 調色（2026-12-03）：在色調輸出之後（sRGB 畫面上）做。
+// 1. 飽和度：和灰階（亮度）拉開距離，sat > 1 更鮮豔。亮度用 Rec.709 的權重 0.2126、0.7152、0.0722。
+// 2. 暖色：紅稍微加、藍稍微減，像微縮模型攝影常見的暖色燈光。
+// 3. 暗角：離畫面中心越遠越暗（smoothstep 讓中間完全不受影響）。
+// 自學關鍵字：color grading、luminance、vignette。
+const GradeShader = {
+  uniforms: { tDiffuse: { value: null }, sat: { value: 1.12 }, warm: { value: 0.03 }, vig: { value: 0.28 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float sat; uniform float warm; uniform float vig; varying vec2 vUv;
+    void main() {
+      vec4 c = texture2D(tDiffuse, vUv);
+      float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 col = mix(vec3(l), c.rgb, sat);
+      col += vec3(warm, warm * 0.3, -warm);
+      float r = distance(vUv, vec2(0.5));
+      col *= 1.0 - vig * smoothstep(0.35, 0.8, r);
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), c.a);
+    }`,
 };
 
 // detectQuality：觸控裝置用低；偵測到獨立顯示卡用高；其他（內顯筆電）用中。
@@ -88,6 +113,8 @@ export class Stage {
   private composer: EffectComposer;
   private hTilt: ShaderPass;
   private vTilt: ShaderPass;
+  private ao: GTAOPass;            // 環境光遮蔽（2026-12-03，高畫質）
+  private grade: ShaderPass;       // 調色與暗角（2026-12-03，中、高畫質）
 
   traffic: Traffic;
   landmarks: Landmarks;
@@ -147,7 +174,7 @@ export class Stage {
     this.town = new TownView(map, town);
     this.near = new NearHouses(this.town);
     this.props = new Props(map, town);
-    this.people = new People(map, town, capacity);
+    this.people = new People(map, town, capacity, graph);   // [舊代碼備查 2026-12-03] 原本沒有傳 graph（轉彎內插要知道哪裡是路）
     this.traffic = new Traffic(map, graph);
     this.landmarks = new Landmarks(map);
     this.scene.add(this.landmarks.group);
@@ -176,14 +203,25 @@ export class Stage {
     // [舊代碼備查 2026-12-03] S7 的雲海（this.skyDome.clouds）不再加進場景：城市裝回玻璃球，球外是太空，不需要雲海收邊
     this.bindGaze();
 
-    // 後製：一般繪製 → 水平移軸模糊 → 垂直移軸模糊 → 色調輸出。模糊強度是 0 時整條後製都跳過，直接畫（省 2–3 ms）
+    // 後製：一般繪製 → 環境光遮蔽 → 水平移軸模糊 → 垂直移軸模糊 → 色調輸出 → 調色。
+    // 每一道依畫質與鏡頭距離各自開關（render 裡），全部關掉時整條後製跳過，直接畫（省 2–3 ms）。
+    // [舊代碼備查 2026-12-03] 原本只有 RenderPass → 移軸 ×2 → OutputPass，模糊強度是 0 就跳過後製
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // GTAO（Ground Truth Ambient Occlusion）：從深度與法線估算每個像素周圍被擋住多少天光。
+    // radius 是取樣半徑（公尺）：街景尺度 2.5 公尺看得出牆角與騎樓下的陰影；thickness 是物體厚度的假設，太小會漏光
+    this.ao = new GTAOPass(this.scene, this.camera, 512, 512);
+    this.ao.updateGtaoMaterial({ radius: 2.5, distanceExponent: 1, thickness: 3, scale: 1, samples: 12 });
+    this.ao.blendIntensity = 0.85;
+    this.ao.enabled = false;
+    this.composer.addPass(this.ao);
     this.hTilt = new ShaderPass(HorizontalTiltShiftShader);
     this.vTilt = new ShaderPass(VerticalTiltShiftShader);
     this.hTilt.uniforms.r.value = this.vTilt.uniforms.r.value = 0.5;   // 對焦在畫面中央那條水平帶
     this.composer.addPass(this.hTilt); this.composer.addPass(this.vTilt);
     this.composer.addPass(new OutputPass());
+    this.grade = new ShaderPass(GradeShader);
+    this.composer.addPass(this.grade);
     window.addEventListener('resize', () => this.resize());
   }
 
@@ -395,7 +433,14 @@ export class Stage {
     // 地震時鏡頭晃動：畫之前把鏡頭推離原位，畫完再放回去，不影響鏡頭控制器記住的位置
     const off = this.shakeOffset();
     this.camera.position.add(off);
-    if (this.tiltK > 0.01) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+    // 後製開關（2026-12-03）：環境光遮蔽只在街景到城市視角（模型台全景時一個像素涵蓋好幾公尺，算出來是雜訊）、
+    // 仰望與球外不開；調色在球外不開（太空的黑色不要被染暖）
+    // [舊代碼備查 2026-12-03] if (this.tiltK > 0.01) this.composer.render(); else this.renderer.render(this.scene, this.camera);
+    const Q = QUALITY[this.quality], d = this.distance();
+    this.ao.enabled = Q.ao && !this.gaze && this.out < 0.5 && d < VIEW.micro;
+    this.hTilt.enabled = this.vTilt.enabled = this.tiltK > 0.01;
+    this.grade.enabled = Q.grade && this.out < 0.5;
+    if (this.ao.enabled || this.hTilt.enabled || this.grade.enabled) this.composer.render(); else this.renderer.render(this.scene, this.camera);
     this.camera.position.sub(off);
   }
 
