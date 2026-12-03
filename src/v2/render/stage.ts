@@ -326,7 +326,10 @@ export class Stage {
     tg.set(cx, tg.y + dy * 0.2, cz);           // 高度慢慢跟上，不會因為拖過一棟樓就跳一下
     cam.x += dx; cam.z += dz; cam.y += dy * 0.2;
     const ground = heightAt(this.map, THREE.MathUtils.clamp(cam.x, 0, MAP_X), THREE.MathUtils.clamp(cam.z, 0, MAP_Z));
-    if (cam.y < ground + 8) cam.y = ground + 8;
+    // [舊代碼備查 2026-12-03] if (cam.y < ground + 8) cam.y = ground + 8;
+    //   最近距離 20 公尺時，離地 8 公尺等於俯仰角最多約 66°，使用者往水平轉會被頂回去（看起來像彈回）。
+    //   改成 2 公尺（大約人站著的眼睛高度），只防鏡頭鑽進地面。
+    if (cam.y < ground + 2) cam.y = ground + 2;
   }
 
   // applyView：依鏡頭距離套用混合視角：深度範圍、霧、背景、移軸強度、玻璃球與房間的淡入。
@@ -447,14 +450,25 @@ export class Stage {
   // autoTilt：鏡頭拉到很近（45 公尺內）時自動往上抬，越近越接近水平，看得到街道後面的地平線與天空（SPEC V2.4 第 12.8 節）。
   // 原理：把「鏡頭相對目標的位置」換成球座標（距離、俯仰角 phi、方位角 theta），只把 phi 慢慢推向接近水平，距離與方位不變。
   // 自學關鍵字：spherical coordinates、polar angle、camera orbit。
+  // [舊代碼備查 2026-12-03] 原本每一幀都把 phi 往接近水平推、並依距離調低俯仰上限：
+  //   const k = smoothstep(d, 45, 18); this.controls.maxPolarAngle = lerp(1.3, 1.48, k); if (k <= 0) return;
+  //   sph.phi += (maxPolarAngle * 0.97 − sph.phi) * 0.04 * k;
+  //   使用者在 45 公尺內自己轉的角度會被慢慢拉回去；從近處拉遠時上限變小，鏡頭也會被彈回。
+  //   改成只在「這一幀拉近了」時才抬，抬多少和拉近的量成正比；只旋轉、平移時完全不動。
+  //   上限只放寬不收緊（取「依距離的上限」和「目前角度」的較大值），拉遠時不會把鏡頭彈回去。
+  private lastDist = 0;
   private autoTilt(): void {
-    const d = this.distance();
+    const d = this.distance(), closer = this.lastDist - d;   // 這一幀拉近了幾公尺（正數 = 拉近）
+    this.lastDist = d;
     const k = THREE.MathUtils.smoothstep(d, 45, 18);   // 0：45 公尺外不動；1：18 公尺內抬到最高
-    this.controls.maxPolarAngle = THREE.MathUtils.lerp(1.3, 1.48, k);
-    if (k <= 0) return;
     const off = this.camera.position.clone().sub(this.controls.target);
     const sph = new THREE.Spherical().setFromVector3(off);
-    sph.phi += (this.controls.maxPolarAngle * 0.97 - sph.phi) * 0.04 * k;
+    this.controls.maxPolarAngle = Math.max(THREE.MathUtils.lerp(1.3, 1.48, k), Math.min(1.48, sph.phi));
+    if (k <= 0 || closer <= 0.001 || closer > 30) return;   // 沒拉近（或一次跳很遠，例如跟拍、讀檔）就不動
+    // 每拉近 1 公尺，往目標角度靠 8%（從 45 公尺一路滾到 18 公尺，大約會抬到目標角度）
+    const target = THREE.MathUtils.lerp(1.3, 1.48, k) * 0.97;
+    if (sph.phi >= target) return;
+    sph.phi += (target - sph.phi) * Math.min(1, 0.08 * closer * k);
     this.camera.position.copy(this.controls.target).add(off.setFromSpherical(sph));
     this.camera.lookAt(this.controls.target);
   }
