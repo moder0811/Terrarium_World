@@ -211,7 +211,7 @@ const wheelItems: WheelItem[] = [
   { key: 'weather', label: '天氣', icon: '☂' },
   { key: 'follow', label: '跟拍', icon: '◉' },
   { key: 'overview', label: '全景', icon: '◍' },
-  { key: 'gaze', label: '仰望', icon: '☾' },   // S7：鏡頭轉向天空看星星，再按一次回到原本的視角
+  { key: 'gaze', label: '仰望（關）', icon: '☾' },   // S7：鏡頭轉向天空看星星，再按一次回到原本的視角
   { key: 'log', label: '年表', icon: '☰' },
   { key: 'sound', label: '聲音', icon: '♪' },   // T6：音效開關
 ];
@@ -226,7 +226,13 @@ const wheel = new Wheel($('wheel'), wheelItems, key => {
     if (stage.follow >= 0) { stage.follow = -1; toast('停止跟拍'); }
     else { stage.follow = stage.people.nearest(); toast(stage.follow >= 0 ? '跟拍最近的居民（再選一次停止）' : '附近沒有人可以跟拍，先拉近一點'); }
   // [舊代碼備查 2026-12-02] 原本全景距離 5200（V2.3 看玻璃球），V2.4 全景是剛好看完整座模型台
-  } else if (key === 'gaze') { stage.follow = -1; intro = null; toast(stage.toggleGaze() ? '仰望：拖曳畫面轉方向，再按一次回來' : '回到原本的視角');
+  // [舊代碼備查 2026-12-03] 原本只跳提示，選單上一律寫「仰望」：手機上打開仰望後地圖不能平移旋轉，玩家不知道要回選單關掉。
+  //   改成選單標籤顯示（開）／（關），提示也寫明怎麼回去。
+  } else if (key === 'gaze') {
+    stage.follow = -1; intro = null;
+    const on = stage.toggleGaze();
+    wheel.setLabel('gaze', on ? '仰望（開）' : '仰望（關）');
+    toast(on ? '仰望開啟：拖曳畫面轉方向。要回到地圖，再從選單點「仰望（開）」關掉' : '仰望關閉，回到原本的視角');
   } else if (key === 'overview') { stage.follow = -1; stage.lookAt(MAP_W * CELL_M / 2, MAP_H * CELL_M / 2, OVERVIEW_DIST); }
   else if (key === 'log') $('logSheet').hidden = !$('logSheet').hidden;
   else if (key === 'jumpEra') { send({ type: 'jumpEra' }); toast('快轉到下一個年代（幾秒）'); }

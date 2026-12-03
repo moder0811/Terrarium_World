@@ -14,6 +14,7 @@ export class Wheel {
   private holding = false;          // 用鍵盤按住開啟（放開時確定）
   private cx = 0; private cy = 0;   // 選單中心（螢幕座標）
   private sectors: SVGPathElement[] = [];
+  private labels: SVGTextElement[] = [];   // 每一格的文字標籤（setLabel 用來顯示開關狀態）
   private center!: SVGTextElement;
 
   constructor(root: HTMLElement, items: WheelItem[], onPick: (key: string) => void) {
@@ -57,6 +58,15 @@ export class Wheel {
 
   close(): void { this.root.hidden = true; this.setHover(-1); }
 
+  // setLabel：改某一格的文字，例如「仰望（開）」，讓玩家打開選單就看得出這個開關目前的狀態。
+  setLabel(key: string, label: string): void {
+    const i = this.items.findIndex(it => it.key === key);
+    if (i < 0) return;
+    this.items[i] = { ...this.items[i], label };
+    this.labels[i].textContent = label;
+    if (this.hover === i) this.center.textContent = label;
+  }
+
   // track：依游標和中心的距離與角度決定指到哪一格；太靠近中心表示「不選」。
   private track(x: number, y: number): void {
     const dx = x - this.cx, dy = y - this.cy;
@@ -94,7 +104,7 @@ export class Wheel {
       const label = document.createElementNS(NS, 'text');
       label.setAttribute('x', String(tx)); label.setAttribute('y', String(ty + 12)); label.setAttribute('class', 'label');
       label.textContent = it.label;
-      svg.append(icon, label);
+      svg.append(icon, label); this.labels.push(label);
     });
     this.center = document.createElementNS(NS, 'text');
     this.center.setAttribute('class', 'center'); this.center.setAttribute('y', '5');
